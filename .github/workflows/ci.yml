@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS (Swift)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable # Liquid Glass needs the macOS 26 SDK
+      - name: Build
+        run: swift build
+      - name: Test
+        run: ./scripts/test.sh
+      - name: Bundle
+        run: ./scripts/bundle.sh
+
+  windows:
+    name: Windows (Tauri)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked

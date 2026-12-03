@@ -1,0 +1,43 @@
+name: Помилка
+description: Щось працює не так
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Що сталося
+      description: Що ви бачите і що мало бути натомість.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Як відтворити
+      placeholder: |
+        1. Відкрити …
+        2. Натиснути …
+  - type: input
+    id: os
+    attributes:
+      label: Версія ОС
+      placeholder: macOS 26.1 / Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Версія застосунку
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: group
+    attributes:
+      label: Група (черга)
+      description: Без адреси, лише група, наприклад 3.2.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Вивід --scrape або скриншот
+      description: Приберіть персональні дані перед публікацією.
+      render: json

@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The tray popover",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-get-view",
+    "allow-refresh",
+    "allow-change-address",
+    "allow-lookup-streets",
+    "allow-lookup-houses",
+    "allow-set-notifications",
+    "allow-set-autostart",
+    "allow-set-language",
+    "allow-fit-height",
+    "allow-quit"
+  ]
+}

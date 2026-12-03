@@ -1,0 +1,17 @@
+# macOS / SwiftPM
+.DS_Store
+.build/
+.swiftpm/
+xcuserdata/
+build/
+dist/
+release/
+*.app
+*.dmg
+*.zip
+
+# Windows (Tauri)
+windows/node_modules/
+windows/dist/
+windows/src-tauri/target/
+windows/src-tauri/gen/

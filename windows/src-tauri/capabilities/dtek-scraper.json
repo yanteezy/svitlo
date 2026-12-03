@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dtek-scraper",
+  "description": "Hidden windows that load the DTEK page may only hand back the scraped JSON",
+  "windows": ["scraper", "lookup"],
+  "remote": {
+    "urls": ["https://www.dtek-krem.com.ua/*", "https://dtek-krem.com.ua/*"]
+  },
+  "permissions": ["allow-scrape-result"]
+}

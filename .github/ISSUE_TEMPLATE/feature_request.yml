@@ -1,0 +1,20 @@
+name: Ідея
+description: Запропонувати нову можливість
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Яку проблему це розв'яже
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Як це могло б працювати
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Платформа
+      multiple: true
+      options: [macOS, Windows]
