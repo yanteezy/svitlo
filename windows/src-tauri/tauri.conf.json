@@ -29,8 +29,8 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Юрій Бараболя",
-    "copyright": "© 2026 Юрій Бараболя. MIT License.",
+    "publisher": "yanteezy",
+    "copyright": "© 2026 yanteezy. MIT License.",
     "category": "Utility",
     "shortDescription": "Графік відключень світла ДТЕК у треї",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],

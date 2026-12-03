@@ -1,188 +1,97 @@
 <p align="center">
-  <img src="windows/src-tauri/icons/128x128@2x.png" width="128" height="128" alt="Іконка Світло">
+  <img src="windows/src-tauri/icons/128x128@2x.png" width="128" height="128" alt="Svitlo icon">
 </p>
 
-<h1 align="center">⚡ Світло</h1>
+<h1 align="center">⚡ Svitlo</h1>
 
 <p align="center">
-  Графік відключень електроенергії ДТЕК для вашої адреси: у рядку меню macOS і в треї Windows.<br>
-  Зворотний відлік до наступного вимкнення, сітка на сьогодні й завтра, нагадування за 15 і 5 хвилин.
+  DTEK power outage schedule for your address, in the macOS menu bar and the Windows tray.<br>
+  Countdown to the next outage, today and tomorrow at a glance, reminders 15 and 5 minutes ahead.
 </p>
 
 <p align="center">
   <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white">
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white">
-  <img alt="Версія 1.0.0" src="https://img.shields.io/badge/версія-1.0.0-informational">
-  <img alt="Ліцензія MIT" src="https://img.shields.io/badge/ліцензія-MIT-green">
+  <img alt="Version 1.0.0" src="https://img.shields.io/badge/version-1.0.0-informational">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/popover-light.png" width="420" alt="Поповер Світло: поточний стан, відлік і графік на сьогодні">
+  <img src="docs/screenshots/popover-en.png" width="420" alt="Svitlo popover in English: current state, countdown and today's schedule">
 </p>
 
-<p align="center"><b>UA</b> | <a href="README.en.md">EN</a></p>
+<p align="center"><a href="README.uk.md">UA</a> | <b>EN</b></p>
 
-## Можливості
+*The interface is in Ukrainian by default; the `EN` button in the popover header switches it (and notifications) to English. Addresses stay in Ukrainian, as DTEK spells them.*
 
-- **Відлік у рядку меню / треї.** Іконка показує стан (є світло, немає, можливе відключення), поруч час до наступної зміни, наприклад `⚡ 2г 15хв`.
-- **Поточний стан.** «Зараз зі світлом» / «Зараз без світла», коли вимкнуть чи увімкнуть, прогрес поточного проміжку.
-- **Сітка на добу.** Сьогодні й завтра, 24 години по два слоти по 30 хвилин, підсвічено поточний слот.
-- **Екстрені відключення.** Якщо ДТЕК повідомляє про аварійне чи стабілізаційне відключення будинку, воно накладається на графік з точністю до хвилини.
-- **Прогноз на завтра.** Поки ДТЕК не опублікував точний графік, показується тижневий прогноз з позначкою «прогноз».
-- **Сповіщення.** За 15 і 5 хвилин до кожного відключення в найближчі 24 години та коли ДТЕК змінює графік.
-- **Працює без інтернету.** Останній графік зберігається і показується одразу під час запуску.
-- **Будь-яка адреса.** Під час першого запуску ви вказуєте населений пункт, вулицю й будинок з підказками з сайту ДТЕК, а групу застосунок визначає сам.
-- **Українська або англійська.** Кнопка `EN` / `UA` у заголовку поповера перемикає мову інтерфейсу й сповіщень.
-- **Автозапуск**, світла й темна тема, підписи для VoiceOver / читачів екрана.
+## Features
 
-| Темна тема | Вкладка «Завтра» | Windows |
+- **Countdown in the menu bar / tray**: an icon for the current state (power on, off, possible outage) and the time until the next change, e.g. `⚡ 2г 15хв`.
+- **Current state card** with when power goes off or comes back and the progress of the current stretch.
+- **Day grid** for today and tomorrow: 24 hours × two 30-minute slots, current slot highlighted.
+- **Emergency outages** that DTEK reports for your house are laid over the schedule to the minute.
+- **Tomorrow's forecast** from DTEK's weekly plan until the actual schedule is published.
+- **Notifications** 15 and 5 minutes before each outage in the next 24 hours and when DTEK changes the schedule.
+- **Works offline**: the last schedule is cached and shown at launch.
+- **Any address**: on first launch you pick your settlement, street and house with suggestions from DTEK's site; the outage group is detected automatically.
+- Ukrainian or English UI, launch at login, light and dark themes, screen reader labels.
+
+| Dark | Tomorrow | Windows |
 |---|---|---|
-| <img src="docs/screenshots/popover-dark.png" width="260" alt="Темна тема"> | <img src="docs/screenshots/tomorrow.png" width="260" alt="Прогноз на завтра"> | <img src="docs/screenshots/windows-popover.png" width="260" alt="Поповер у Windows"> |
+| <img src="docs/screenshots/popover-dark.png" width="260" alt="Dark theme"> | <img src="docs/screenshots/tomorrow.png" width="260" alt="Tomorrow forecast"> | <img src="docs/screenshots/windows-popover.png" width="260" alt="Windows popover"> |
 
-<p>
-  <img src="docs/screenshots/menubar.png" width="420" alt="Іконка з відліком у рядку меню">
-  <img src="docs/screenshots/notification.png" width="380" alt="Сповіщення за 15 хвилин до відключення">
-</p>
+## Download
 
-## Завантаження
+Get builds from [**Releases**](https://github.com/yanteezy/svitlo/releases/latest):
 
-Готові збірки лежать у розділі [**Releases**](../../releases/latest):
-
-| Платформа | Файл |
+| Platform | File |
 |---|---|
-| macOS 14+ (Apple Silicon і Intel) | [Svitlo-1.0.0-macOS.dmg](../../releases/latest/download/Svitlo-1.0.0-macOS.dmg) або [Svitlo-1.0.0-macOS.zip](../../releases/latest/download/Svitlo-1.0.0-macOS.zip) |
-| Windows 10/11 x64, інсталятор | [Svitlo_1.0.0_x64-setup.exe](../../releases/latest/download/Svitlo_1.0.0_x64-setup.exe) |
-| Windows 10/11 x64, без встановлення | [Svitlo_1.0.0_x64-portable.exe](../../releases/latest/download/Svitlo_1.0.0_x64-portable.exe) |
+| macOS 14+ (Apple Silicon and Intel) | [Svitlo-1.0.0-macOS.dmg](https://github.com/yanteezy/svitlo/releases/latest/download/Svitlo-1.0.0-macOS.dmg) or [.zip](https://github.com/yanteezy/svitlo/releases/latest/download/Svitlo-1.0.0-macOS.zip) |
+| Windows 10/11 x64 installer | [Svitlo_1.0.0_x64-setup.exe](https://github.com/yanteezy/svitlo/releases/latest/download/Svitlo_1.0.0_x64-setup.exe) |
+| Windows 10/11 x64 portable | [Svitlo_1.0.0_x64-portable.exe](https://github.com/yanteezy/svitlo/releases/latest/download/Svitlo_1.0.0_x64-portable.exe) |
 
-### Перший запуск на macOS
+**macOS:** the app is ad-hoc signed, not notarized. Drag it to Applications, then right-click → **Open**. On macOS 15+ use **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Svitlo.app`.
 
-Застосунок підписаний лише локально (ad-hoc) і не нотаризований Apple, тому macOS попередить про невідомого розробника.
+**Windows:** the installer is not code-signed, so SmartScreen warns: click **More info → Run anyway**. Requires Microsoft Edge WebView2 (built into Windows 11; the installer fetches it on Windows 10). The ⚡ icon lives in the tray, possibly under the `^` overflow.
 
-1. Відкрийте `.dmg` і перетягніть **Svitlo** у **Applications**.
-2. Клацніть по Svitlo правою кнопкою миші → **Відкрити** → **Відкрити**.
-3. Якщо кнопки «Відкрити» немає (macOS 15 і новіші): **System Settings → Privacy & Security**, внизу біля повідомлення про Svitlo натисніть **Open Anyway**.
+## How it works
 
-Альтернатива для Термінала:
+DTEK's page [dtek-krem.com.ua/ua/shutdowns](https://www.dtek-krem.com.ua/ua/shutdowns) sits behind Incapsula, so the app loads it in a **hidden web view** (WKWebView / WebView2) like a browser and keeps its cookies. The schedule is already on the page in the `DisconSchedule` JS object; the app reads your group's actual schedule and weekly forecast, and asks the same `getHomeNum` endpoint as the site's address form for your house's live outage and group. DTEK's hourly codes become 48 half-hour slots in Kyiv time; unknown codes count as "possible outage". It refreshes every 25 minutes, after wake and on ↻, and caches the last good schedule (macOS: `~/Library/Application Support/Svitlo/`, Windows: `%APPDATA%\com.yan.svitlo\`). Reminders cover the next 24 hours of the actual (not forecast) schedule; on Windows they fire while the app runs in the tray.
+
+## Building from source
+
+**macOS** (Xcode 26+ or Command Line Tools with Swift 6):
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/Svitlo.app
+./scripts/test.sh            # tests
+./scripts/bundle.sh          # build/Svitlo.app (--install copies it to /Applications)
+./scripts/release-macos.sh   # build/Svitlo-1.0.0-macOS.zip and .dmg
 ```
 
-Після запуску ⚡ з'явиться в рядку меню. Якщо його не видно, дозвольте Svitlo в **System Settings → Menu Bar** (macOS 26+) або звільніть місце біля «чубчика» MacBook.
-
-### Перший запуск на Windows
-
-Інсталятор не підписаний сертифікатом, тому SmartScreen покаже «Windows захистила ваш ПК»: натисніть **Докладніше → Усе одно запустити**. Потрібен Microsoft Edge WebView2. У Windows 11 він уже є, а для Windows 10 інсталятор завантажить його сам.
-
-Після запуску іконка ⚡ з'явиться в треї (можливо, у прихованих значках під стрілкою `^`). Клацніть по ній, щоб відкрити графік. Правий клік відкриває меню «Відкрити / Оновити / Вийти».
-
-## Як це працює
-
-1. Сторінка [dtek-krem.com.ua/ua/shutdowns](https://www.dtek-krem.com.ua/ua/shutdowns) захищена Incapsula: звичайний HTTP-запит отримує лише JS-перевірку. Тому застосунок відкриває сторінку в **прихованому WebView** (WKWebView на macOS, WebView2 на Windows), як звичайний браузер. Cookie зберігаються між запусками.
-2. Графік уже є на сторінці в JS-об'єкті `DisconSchedule`: фактичний графік на сьогодні (і на завтра, коли ДТЕК його опублікує) та тижневий прогноз для кожної групи. Скрипт читає дані для вашої групи.
-3. Той самий запит, що й форма адреси на сайті (`POST /ua/ajax`, `getHomeNum`), повертає поточне відключення вашого будинку і його групу.
-4. Коди ДТЕК (`yes`, `no`, `maybe`, `first`, `second`, `mfirst`, `msecond`) перетворюються на 48 слотів по 30 хвилин за київським часом. Невідомий код вважається «можливим відключенням», щоб не показати хибне «світло є».
-5. Графік оновлюється **кожні 25 хвилин**, після виходу комп'ютера зі сну і кнопкою ↻. Останній успішний графік зберігається:
-   - macOS: `~/Library/Application Support/Svitlo/schedule.json`, адреса в налаштуваннях `com.yan.svitlo`;
-   - Windows: `%APPDATA%\com.yan.svitlo\schedule.json` і `settings.json`.
-6. **Сповіщення** про відключення плануються лише для точного графіка (не для прогнозу) на 24 години вперед і переплановуються після кожного оновлення. На Windows вони приходять, поки Світло працює в треї.
-
-### Легенда кольорів
-
-| Колір | Значення |
-|---|---|
-| 🟩 зелений | світло є |
-| 🟥 червоний | світла немає (за графіком або через екстрене відключення) |
-| 🟨 жовтий з пунктиром | можливе відключення |
-| обведений слот | поточні 30 хвилин |
-
-## Збірка з вихідного коду
-
-### macOS
-
-Потрібні Xcode 26+ або Command Line Tools зі Swift 6 (окремий `.xcodeproj` не потрібен, проєкт на SwiftPM).
+**Windows** (Rust, Node.js 20+, WebView2):
 
 ```bash
-./scripts/test.sh                # тести
-./scripts/bundle.sh              # build/Svitlo.app
-./scripts/bundle.sh --install    # зібрати, скопіювати в /Applications і запустити
-./scripts/release-macos.sh       # build/Svitlo-1.0.0-macOS.zip і .dmg
-./scripts/screenshots.sh         # перегенерувати docs/screenshots
-swift scripts/make-icons.swift   # перегенерувати іконки
-```
-
-Режими налагодження: `Svitlo --scrape` друкує сирий JSON з сайту ДТЕК для збереженої адреси, `Svitlo --snapshot <папка>` рендерить скриншоти з тестових даних без мережі.
-
-### Windows
-
-Потрібні [Rust](https://rustup.rs), Node.js 20+ і WebView2 (є в Windows 11).
-
-```bash
-cd windows
-npm ci
-npm run build    # src-tauri/target/release/bundle/nsis/Svitlo_1.0.0_x64-setup.exe
-npm run dev      # запуск без встановлення
-```
-
-Тести логіки (працюють і на macOS/Linux):
-
-```bash
+cd windows && npm ci && npm run build
 cargo test --manifest-path windows/src-tauri/Cargo.toml
 ```
 
-Крос-збірку `.exe` з macOS можна зробити так (потрібен `cargo install cargo-xwin` і `rustup target add x86_64-pc-windows-msvc`):
+GitHub Actions builds the Windows installer on every push to `main` (artifact `Svitlo-windows`).
 
-```bash
-cd windows && npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc
-```
+## Limitations
 
-Готовий інсталятор також збирає GitHub Actions (`.github/workflows/build-windows.yml`) після кожного push у `main`. Його можна завантажити як artifact.
+- Only **DTEK Kyiv Regional Grids** (Kyiv oblast, `dtek-krem.com.ua`).
+- Depends on the layout of DTEK's page; if it changes, the app keeps showing the last schedule and reports that the update failed.
+- No CAPTCHA bypassing; builds are not signed with Apple Developer ID / Authenticode.
 
-## Структура проєкту
+## Disclaimer
 
-```
-svitlo/
-├── Package.swift                  # macOS: Swift Package (macOS 14+)
-├── Sources/Svitlo/
-│   ├── SvitloApp.swift            # MenuBarExtra, режими --scrape і --snapshot
-│   ├── DTEKScraperService.swift   # прихований WKWebView, JS для сторінки ДТЕК
-│   ├── PowerSlot.swift            # моделі, парсер кодів ДТЕК, timeline
-│   ├── Settings.swift             # адреса й група
-│   ├── ScheduleStore.swift        # стан, кеш, таймери, автозапуск
-│   ├── NotificationManager.swift  # нагадування й «графік змінено»
-│   ├── PopoverView.swift          # поповер і іконка з відліком
-│   ├── AddressSetupView.swift     # екран «Вкажіть адресу»
-│   └── Snapshot.swift             # рендер скриншотів
-├── Resources/                     # Info.plist, AppIcon.icns
-├── Tests/
-│   ├── SvitloTests/               # тести Swift
-│   └── Fixtures/                  # реальна відповідь ДТЕК, спільна для обох платформ
-├── windows/                       # Windows: Tauri 2
-│   ├── src/                       # поповер (HTML/CSS/JS)
-│   └── src-tauri/src/
-│       ├── main.rs                # трей, вікно, команди, таймери, сповіщення
-│       ├── scraper.rs             # приховане вікно WebView2, той самий JS
-│       ├── schedule.rs            # порт парсера й логіки + тести
-│       ├── store.rs               # settings.json і schedule.json
-│       └── view.rs                # готова модель для поповера
-├── scripts/                       # збірка, тести, іконки, скриншоти
-├── docs/                          # скриншоти, нотатки до релізу
-└── .github/                       # CI, збірка Windows, шаблони issue/PR
-```
+Unofficial app, not affiliated with or endorsed by DTEK. Data comes from DTEK's public page as is; actual outages may differ from the schedule.
 
-## Обмеження
+## License
 
-- Працює лише з **ДТЕК Київські регіональні електромережі** (Київська область, сайт `dtek-krem.com.ua`). Київ та інші області мають інші сайти.
-- Застосунок залежить від верстки сайту ДТЕК. Якщо ДТЕК змінить сторінку, оновлення зупиняться: застосунок покаже останній збережений графік і «Не вдалося оновити».
-- Якщо Incapsula почне показувати капчу, застосунок не обходить її.
-- Збірки не підписані сертифікатами Apple Developer ID і Windows Authenticode.
+Svitlo is free software under the [MIT License](https://github.com/yanteezy/svitlo/blob/main/LICENSE).
+It stands on [SwiftUI](https://developer.apple.com/xcode/swiftui/) on macOS and [Tauri 2](https://tauri.app) on Windows, with [serde](https://serde.rs), [chrono](https://github.com/chronotope/chrono), [chrono-tz](https://github.com/chronotope/chrono-tz) and [Tokio](https://tokio.rs). The schedule comes from DTEK's public page [dtek-krem.com.ua](https://www.dtek-krem.com.ua/ua/shutdowns); the app is not affiliated with DTEK (see Disclaimer above).
+The macOS release uses only system frameworks. The Windows release bundles no third-party binaries: the Rust crates (MIT / Apache-2.0 and similar permissive licences) are compiled into `svitlo.exe`, and the window is drawn by [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which ships with Windows 11 and which the installer fetches from Microsoft on Windows 10.
+Screenshots are rendered from a saved DTEK response with a fictional address.
 
-## Відмова від відповідальності
-
-Це **неофіційний** застосунок. Він не пов'язаний з ДТЕК і не схвалений компанією. Дані беруться з публічної сторінки ДТЕК як є. Фактичні відключення можуть відрізнятися від графіка. Офіційне джерело: [dtek-krem.com.ua](https://www.dtek-krem.com.ua/ua/shutdowns).
-
-## Ліцензія та автор
-
-[MIT](LICENSE) © 2026 Юрій Бараболя.
-
-Знайшли помилку чи маєте ідею? Відкрийте [issue](../../issues). Як долучитися: [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a bug or have an idea? Open an [issue](https://github.com/yanteezy/svitlo/issues). How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).

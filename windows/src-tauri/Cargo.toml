@@ -2,7 +2,6 @@
 name = "svitlo"
 version = "1.0.0"
 description = "Svitlo: DTEK power outage schedule in the Windows tray"
-authors = ["Юрій Бараболя"]
 license = "MIT"
 edition = "2021"
 rust-version = "1.77"

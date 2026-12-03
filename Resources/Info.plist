@@ -12,6 +12,6 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>NSHumanReadableCopyright</key><string>© 2026 Юрій Бараболя. MIT License.</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 yanteezy. MIT License.</string>
 </dict>
 </plist>
