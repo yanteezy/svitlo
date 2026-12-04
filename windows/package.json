@@ -1,8 +1,8 @@
 {
   "name": "svitlo-windows",
   "private": true,
-  "version": "1.0.0",
-  "description": "Svitlo for Windows: DTEK outage schedule in the system tray",
+  "version": "1.1.0",
+  "description": "Svitlo for Windows: Ukrainian power outage schedule in the system tray",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",

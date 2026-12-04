@@ -1,14 +1,13 @@
-//! Loads the DTEK shutdowns page in a hidden WebView2 window (the site sits behind Incapsula,
-//! so a plain HTTP request gets only a JS challenge) and reads data straight from the page's
-//! `DisconSchedule` object. Port of Sources/Svitlo/DTEKScraperService.swift: the JS below is
-//! the same text; keep them in sync.
+//! Loads a DTEK shutdowns page (dtek-krem, dtek-oem) in a hidden WebView2 window (the sites sit
+//! behind Incapsula, so a plain HTTP request may get only a JS challenge) and runs scripts in it
+//! that read the page's `DisconSchedule` object. Port of Sources/Svitlo/DTEKScraperService.swift:
+//! the JS here and in providers/dtek.rs is the same text; keep them in sync.
 //!
 //! `eval` cannot return a value, so the injected script hands its result back through one IPC
-//! command, `scrape_result`, which only these hidden windows on dtek-krem.com.ua may call
+//! command, `scrape_result`, which only these hidden windows on the DTEK sites may call
 //! (see capabilities/dtek-scraper.json).
 
-use crate::schedule::Settings;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -16,8 +15,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::oneshot;
 
-pub const PAGE_URL: &str = "https://www.dtek-krem.com.ua/ua/shutdowns";
 const ATTEMPTS: usize = 3;
+const SITES: [&str; 2] = [crate::providers::dtek::KREM, crate::providers::dtek::OEM];
 const POLL_SECONDS: usize = 20;
 
 /// Results of injected scripts, keyed by request id. Shared by all scrapers.
@@ -38,42 +37,32 @@ pub struct Scraper {
     label: &'static str,
     busy: tokio::sync::Mutex<()>,
     page_loaded: AtomicBool,
+    /// Which DTEK site the window shows.
+    host: Mutex<&'static str>,
 }
 
 impl Scraper {
     pub const fn new(label: &'static str) -> Self {
-        Scraper { label, busy: tokio::sync::Mutex::const_new(()), page_loaded: AtomicBool::new(false) }
+        Scraper { label, busy: tokio::sync::Mutex::const_new(()), page_loaded: AtomicBool::new(false), host: Mutex::new("") }
     }
 
-    /// Raw schedule JSON for `Schedule::parse`.
-    pub async fn fetch_raw(&self, app: &AppHandle, s: &Settings) -> Result<String, String> {
-        let args = json!({ "group": s.site_group(), "city": s.city, "street": s.street, "house": s.house });
-        self.evaluate(app, EXTRACT_JS, args, true).await
-    }
-
-    /// Every settlement DTEK knows, with its streets: `{city: [street]}`.
-    pub async fn fetch_streets(&self, app: &AppHandle) -> Result<HashMap<String, Vec<String>>, String> {
-        let json = self.evaluate(app, STREETS_JS, json!({}), false).await?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
-    }
-
-    /// Houses on a street with the groups DTEK assigns them: `{house: ["GPV5.1", …]}`.
-    pub async fn fetch_houses(&self, app: &AppHandle, city: &str, street: &str) -> Result<HashMap<String, Vec<String>>, String> {
-        let json = self.evaluate(app, HOUSES_JS, json!({ "city": city, "street": street }), false).await?;
-        serde_json::from_str(&json).map_err(|e| e.to_string())
-    }
-
-    /// Runs `js` (body of an async function that returns a string, or null while the page isn't ready),
-    /// loading the page first when needed. Polls once a second, up to `ATTEMPTS` page loads.
-    async fn evaluate(&self, app: &AppHandle, js: &str, args: Value, reload: bool) -> Result<String, String> {
+    /// Runs `js` (body of an async function that returns a string, or null while the page isn't ready)
+    /// in the shutdowns page of `host`, loading it first when needed. Polls once a second, up to
+    /// `ATTEMPTS` page loads.
+    pub async fn evaluate(&self, app: &AppHandle, host: &'static str, js: &str, args: Value, reload: bool) -> Result<String, String> {
+        if !SITES.contains(&host) {
+            return Err(format!("host not allowed: {host}"));
+        }
         let _busy = self.busy.lock().await;
-        let (window, created) = self.window(app)?;
-        if !reload && !created && self.page_loaded.load(Ordering::Relaxed) {
+        let page = format!("https://{host}/ua/shutdowns");
+        let (window, created) = self.window(app, &page)?;
+        let same_site = std::mem::replace(&mut *self.host.lock().unwrap(), host) == host;
+        if !reload && !created && same_site && self.page_loaded.load(Ordering::Relaxed) {
             if let Some(json) = run(app, &window, js, &args).await {
                 return Ok(json);
             }
         }
-        let url = Url::parse(PAGE_URL).unwrap();
+        let url = Url::parse(&page).map_err(|e| e.to_string())?;
         for attempt in 0..ATTEMPTS {
             if attempt > 0 || !created {
                 window.navigate(url.clone()).map_err(|e| e.to_string())?;
@@ -89,20 +78,25 @@ impl Scraper {
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
         self.page_loaded.store(false, Ordering::Relaxed);
-        Err("сторінка ДТЕК не відкрилась (Incapsula або немає мережі)".into())
+        Err(crate::schedule::tr("сторінка ДТЕК не відкрилась (захист від ботів або немає мережі)", "the DTEK page did not open (bot protection or no network)").into())
     }
 
     /// The hidden window, created on first use (cookies persist in the WebView2 profile).
-    fn window(&self, app: &AppHandle) -> Result<(WebviewWindow, bool), String> {
+    fn window(&self, app: &AppHandle, page: &str) -> Result<(WebviewWindow, bool), String> {
         if let Some(w) = app.get_webview_window(self.label) {
             return Ok((w, false));
         }
-        let w = WebviewWindowBuilder::new(app, self.label, WebviewUrl::External(Url::parse(PAGE_URL).unwrap()))
+        let w = WebviewWindowBuilder::new(app, self.label, WebviewUrl::External(Url::parse(page).map_err(|e| e.to_string())?))
             .title("Svitlo DTEK")
             .inner_size(1280.0, 900.0)
             .visible(false)
             .skip_taskbar(true)
             .focused(false)
+            // Only the DTEK sites (and their own redirects between www and bare host) may load here.
+            .on_navigation(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some_and(|h| SITES.contains(&h) || SITES.iter().any(|s| s.strip_prefix("www.") == Some(h)))
+            })
             .build()
             .map_err(|e| e.to_string())?;
         Ok((w, true))
@@ -147,11 +141,13 @@ fn wrap(id: u64, js: &str, args: &Value) -> String {
     )
 }
 
-/// Shared helper: the same POST the site's own address form makes.
+/// Shared helper: the same POST the site's own address form makes. The CSRF field is named
+/// after the site ("_csrf-dtek-krem", "_csrf-dtek-oem"); the page announces it in a meta tag.
 const HOME_NUM_JS: &str = r#"
 async function homeNum(city, street) {
-  const csrf = document.querySelector('[name="_csrf-dtek-krem"]')?.value ?? '';
-  const body = new URLSearchParams({ method: 'getHomeNum', '_csrf-dtek-krem': csrf });
+  const param = document.querySelector('meta[name="csrf-param"]')?.content || document.querySelector('input[name^="_csrf"]')?.name || '';
+  const csrf = document.querySelector(`input[name="${param}"]`)?.value || document.querySelector('meta[name="csrf-token"]')?.content || '';
+  const body = new URLSearchParams({ method: 'getHomeNum', [param]: csrf });
   [['city', city], ['street', street], ['updateFact', DisconSchedule.fact?.update ?? '']].forEach(([n, v], i) => {
     body.append(`data[${i}][name]`, n);
     body.append(`data[${i}][value]`, v);
@@ -161,34 +157,10 @@ async function homeNum(city, street) {
 }
 "#;
 
-const EXTRACT_JS: &str = r#"
-if (typeof DisconSchedule === 'undefined' || !DisconSchedule.fact || !DisconSchedule.fact.data) return null;
-const f = DisconSchedule.fact, p = DisconSchedule.preset;
-let houseInfo = null;
-try { houseInfo = (await homeNum(city, street))[house] ?? null; } catch (e) {}
-return JSON.stringify({
-  today: f.today,
-  update: f.update,
-  fact: Object.fromEntries(Object.entries(f.data).map(([day, groups]) => [day, groups[group] ?? null])),
-  preset: p?.data?.[group] ?? null,
-  house: houseInfo
-});
-"#;
-
-const STREETS_JS: &str = r#"
-if (typeof DisconSchedule === 'undefined' || !DisconSchedule.streets || !Object.keys(DisconSchedule.streets).length) return null;
-return JSON.stringify(DisconSchedule.streets);
-"#;
-
-const HOUSES_JS: &str = r#"
-if (typeof DisconSchedule === 'undefined' || !DisconSchedule.fact) return null;
-const data = await homeNum(city, street);
-return JSON.stringify(Object.fromEntries(Object.entries(data).map(([h, v]) => [h, v?.sub_type_reason ?? []])));
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn wrapper_passes_arguments_as_locals() {

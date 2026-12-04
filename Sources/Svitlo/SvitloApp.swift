@@ -29,15 +29,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             store.start()
             return
         }
-        // Debug mode: `Svitlo --scrape` prints the raw DTEK JSON for the saved address once and exits.
-        guard let settings = Settings.load() else {
+        // Debug mode: `Svitlo --scrape` fetches the saved address's schedule once, prints it and exits.
+        guard let settings = Settings.load(), let provider = Regions.provider(settings.region) else {
             FileHandle.standardError.write(Data("scrape: no address saved yet, open the app first\n".utf8))
             exit(2)
         }
-        let scraper = DTEKScraperService()
         Task {
             do {
-                print(try await scraper.fetchRaw(settings))
+                let schedule = try await provider.fetch(LiveNet(), settings, now: .now)
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                enc.dateEncodingStrategy = .iso8601
+                print(String(decoding: try enc.encode(schedule), as: UTF8.self))
                 exit(0)
             } catch {
                 FileHandle.standardError.write(Data("scrape failed: \(error)\n".utf8))

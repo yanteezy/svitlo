@@ -108,6 +108,10 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../../../Tests/Fixtures/dtek-2026-12-03.json");
 
+    fn parse(now: DateTime<Utc>) -> Schedule {
+        crate::providers::dtek::parse(FIXTURE, "5.1", now).unwrap()
+    }
+
     fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("svitlo-test-{}-{}", std::process::id(), rand_suffix()));
         fs::create_dir_all(&dir).unwrap();
@@ -119,7 +123,15 @@ mod tests {
     }
 
     fn sample() -> Settings {
-        Settings { city: "м. Тестове".into(), street: "вул. Вигадана".into(), house: "1А".into(), group: "3.2".into() }
+        Settings {
+            region: crate::schedule::DEFAULT_REGION.into(),
+            city: "м. Тестове".into(),
+            street: "вул. Вигадана".into(),
+            house: "1А".into(),
+            group: "3.2".into(),
+            ids: vec![],
+            district: String::new(),
+        }
     }
 
     #[test]
@@ -140,7 +152,7 @@ mod tests {
     fn shows_cache_only_with_an_address() {
         let dir = temp_dir();
         let mut data = AppData::load(&dir);
-        data.schedule = Some(Schedule::parse(FIXTURE, Utc::now()).unwrap());
+        data.schedule = Some(parse(Utc::now()));
         data.save_schedule().unwrap();
         assert!(AppData::load(&dir).schedule.is_none()); // address screen first
         data.settings = Some(sample());
@@ -156,11 +168,11 @@ mod tests {
         data.settings = Some(sample());
         data.save_settings().unwrap();
         let now = DateTime::from_timestamp(1796248800 + 16 * 3600, 0).unwrap();
-        data.accept(Schedule::parse(FIXTURE, now).unwrap(), now);
+        data.accept(parse(now), now);
         data.save_schedule().unwrap();
         assert!(!data.reminders.is_empty());
 
-        let moved = Settings { city: "с. Інше".into(), street: "вул. Нова".into(), house: "7".into(), group: "1.1".into() };
+        let moved = Settings { region: "lviv".into(), city: "с. Інше".into(), street: "вул. Нова".into(), house: "7".into(), group: "1.1".into(), ids: vec!["1".into(), "2".into()], district: String::new() };
         data.change_address(moved.clone()).unwrap();
         assert!(data.schedule.is_none() && data.reminders.is_empty());
         assert!(!dir.join("schedule.json").exists());
@@ -174,7 +186,7 @@ mod tests {
     fn reminders_fire_once() {
         let mut data = AppData::default();
         let now = DateTime::from_timestamp(1796248800 + 16 * 3600, 0).unwrap();
-        data.accept(Schedule::parse(FIXTURE, now).unwrap(), now);
+        data.accept(parse(now), now);
         let at = |h: i64, m: i64| DateTime::from_timestamp(1796248800 + h * 3600 + m * 60, 0).unwrap();
         assert!(data.due_reminders(at(17, 0)).is_empty());
         assert_eq!(data.due_reminders(at(17, 15)).len(), 1);

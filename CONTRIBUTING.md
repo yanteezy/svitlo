@@ -6,7 +6,8 @@
 - **Pull request.** Невеликі зміни, одна тема на PR. Перед відправкою:
   - macOS: `./scripts/test.sh` і `./scripts/bundle.sh`;
   - Windows: `cargo test --manifest-path windows/src-tauri/Cargo.toml`.
-- **Обидві платформи разом.** Логіка розкладу існує двічі: `Sources/Svitlo/PowerSlot.swift` і `windows/src-tauri/src/schedule.rs`, JS для сторінки ДТЕК теж у двох місцях (`DTEKScraperService.swift`, `scraper.rs`). Змінюючи одне, змініть і друге та тести на спільній фікстурі `Tests/Fixtures/`.
+- **Обидві платформи разом.** Логіка розкладу й провайдери існують двічі: `Sources/Svitlo/PowerSlot.swift` + `Sources/Svitlo/Providers/` і `windows/src-tauri/src/schedule.rs` + `windows/src-tauri/src/providers/`, JS для сторінок ДТЕК теж у двох місцях (`DTEKScraperService.swift` / `Providers/DTEK.swift` і `scraper.rs` / `providers/dtek.rs`). Змінюючи одне, змініть і друге та тести на спільних фікстурах `Tests/Fixtures/`.
+- **Нове джерело.** Спершу перевірте ендпоінт живим запитом, збережіть реальну відповідь у `Tests/Fixtures/` (без адрес і персональних даних) і напишіть тести парсера на обох платформах. Хост додайте до списку дозволених (`Regions.httpHosts`, `providers::HTTP_HOSTS`). Капчу чи захист від ботів не обходимо.
 - **Ніяких персональних даних** у коді, тестах, фікстурах і скриншотах: використовуйте вигадані адреси.
 - Стиль: як у навколишньому коді, `.editorconfig` у корені. Тексти інтерфейсу українською, код і коментарі англійською.
 

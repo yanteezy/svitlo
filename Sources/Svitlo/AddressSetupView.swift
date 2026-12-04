@@ -1,74 +1,141 @@
 import SwiftUI
 
-/// State of the address form: what the user typed plus DTEK's lists to suggest from.
+/// State of the address form: the region, what the user typed at each lookup step and the
+/// source's options to suggest from.
 @MainActor
 @Observable
 final class AddressForm {
-    var city = ""
-    var street = ""
-    var house = ""
+    private(set) var region = ""
+    private(set) var texts: [String] = []
+    private(set) var picked: [Choice?] = []
     var group = ""
-    private(set) var streets: [String: [String]] = [:]  // city → streets
-    private(set) var houses: [String: [String]] = [:]   // house → ["GPV5.1", …]
-    private(set) var isLoading = false
+    private(set) var options: [Int: [Choice]] = [:]   // step → the source's options for the current path
+    private(set) var houseGroups: [String] = []        // groups the source lists for the picked house
+    private(set) var loading = false
     private(set) var lookupFailed = false
-    @ObservationIgnored private var housesKey = ""
+
+    var provider: (any ScheduleProvider)? { Regions.provider(region) }
+    var steps: [LookupStep] { provider?.steps ?? [] }
 
     func load(_ settings: Settings) {
-        city = settings.city
-        street = settings.street
-        house = settings.house
+        setRegion(settings.region)
+        for (i, step) in steps.enumerated() {
+            let text = switch step.kind {
+            case .district: settings.district
+            case .city: settings.city
+            case .street: settings.street
+            case .house: settings.house
+            }
+            texts[i] = text
+            picked[i] = settings.ids.count == steps.count ? Choice(id: settings.ids[i], label: text) : nil
+        }
         group = settings.group
     }
 
-    var settings: Settings {
-        let trim = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        return Settings(city: trim(city), street: trim(street), house: trim(house), group: trim(group))
+    func setRegion(_ id: String) {
+        guard id != region || texts.count != steps.count else { return }
+        region = id
+        texts = Array(repeating: "", count: steps.count)
+        picked = Array(repeating: nil, count: steps.count)
+        options = [:]
+        houseGroups = []
+        group = ""
+        lookupFailed = false
     }
 
-    var citySuggestions: [String] { Self.suggestions(city, in: streets.keys) }
-    var streetSuggestions: [String] { Self.suggestions(street, in: streets[city] ?? []) }
-    var houseSuggestions: [String] { Self.suggestions(house, in: houses.keys) }
-    /// Groups DTEK lists for the typed house, in UI form ("5.1").
-    var houseGroups: [String] { (houses[house] ?? []).map(Settings.group(fromSite:)) }
+    /// The steps before `i` are all picked from the source's options.
+    func pathReady(_ i: Int) -> Bool { picked.prefix(i).allSatisfy { $0 != nil } }
 
-    /// Up to 6 options containing `query`, shortest first; none once the field matches an option exactly.
-    static func suggestions(_ query: String, in options: some Collection<String>) -> [String] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty, !options.contains(query) else { return [] }
-        return Array(options.filter { $0.lowercased().contains(q) }
-            .sorted { ($0.count, $0) < ($1.count, $1) }
+    func edit(_ i: Int, _ text: String) {
+        texts[i] = text
+        guard picked[i]?.label != text else { return }
+        picked[i] = nil
+        clear(after: i)
+        // Typing an option in full counts as picking it.
+        if let exact = options[i]?.first(where: { $0.label == text }) { pick(exact, at: i) }
+    }
+
+    func pick(_ choice: Choice, at i: Int) {
+        texts[i] = choice.label
+        picked[i] = choice
+        clear(after: i)
+    }
+
+    private func clear(after i: Int) {
+        for j in (i + 1)..<max(i + 1, steps.count) {
+            texts[j] = ""
+            picked[j] = nil
+            options[j] = nil
+        }
+        houseGroups = []
+    }
+
+    /// Up to 6 options for step `i` containing what was typed, shortest first; none once one is picked.
+    func suggestions(_ i: Int) -> [Choice] {
+        guard picked.indices.contains(i), picked[i] == nil, let all = options[i] else { return [] }
+        let q = texts[i].trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return [] }
+        return Array(all.filter { $0.label.lowercased().contains(q) }
+            .sorted { ($0.label.count, $0.label) < ($1.label.count, $1.label) }
             .prefix(6))
     }
 
-    /// Fills the group when DTEK knows exactly one for the house.
-    func autoGroup() {
-        if houseGroups.count == 1 { group = houseGroups[0] }
+    static func suggestions(_ query: String, in options: some Collection<String>) -> [String] {
+        let form = AddressForm()
+        form.region = "test"
+        form.texts = [query]
+        form.picked = [nil]
+        form.options = [0: options.map { Choice(id: $0, label: $0) }]
+        return options.contains(query) ? [] : form.suggestions(0).map(\.label)
     }
 
-    func loadStreets(_ store: ScheduleStore) async {
-        guard streets.isEmpty else { return }
-        isLoading = true
-        defer { isLoading = false }
-        do { streets = try await store.lookupStreets() } catch { lookupFailed = true }
-    }
-
-    func loadHouses(_ store: ScheduleStore) async {
-        let key = city + "\n" + street
-        guard key != housesKey, streets[city]?.contains(street) == true else { return }
-        isLoading = true
-        defer { isLoading = false }
+    /// Fetches the options of step `i` once its path is picked (searchable steps: once enough is typed).
+    func loadOptions(_ i: Int, net: Net) async {
+        guard let provider, steps.indices.contains(i), pathReady(i), picked[i] == nil else { return }
+        let step = steps[i], query = texts[i].trimmingCharacters(in: .whitespaces)
+        if step.minQuery > 0 {
+            guard query.count >= step.minQuery else { return }
+            try? await Task.sleep(for: .milliseconds(400)) // let the user finish typing
+            guard !Task.isCancelled else { return }
+        } else if options[i] != nil {
+            return
+        }
+        loading = true
+        defer { loading = false }
         do {
-            houses = try await store.lookupHouses(city: city, street: street)
-            housesKey = key
-            autoGroup()
+            let found = try await provider.options(net, path: picked.prefix(i).compactMap { $0 }, query: query)
+            guard !Task.isCancelled else { return }
+            options[i] = found
+            if let exact = found.first(where: { $0.label == texts[i] }) { pick(exact, at: i) }
         } catch {
             lookupFailed = true
         }
     }
+
+    /// Groups of the picked house; fills the group when there is exactly one.
+    func loadGroups(net: Net) async {
+        guard let provider, !steps.isEmpty, pathReady(steps.count) else { return }
+        do {
+            houseGroups = try await provider.houseGroups(net, path: picked.compactMap { $0 })
+            if houseGroups.count == 1 { group = houseGroups[0] }
+        } catch {
+            lookupFailed = true
+        }
+    }
+
+    var settings: Settings {
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
+        func text(_ kind: LookupStep.Kind) -> String {
+            steps.firstIndex { $0.kind == kind }.map { trim(texts[$0]) } ?? ""
+        }
+        let city = text(.city).isEmpty ? Regions.region(region)?.city ?? "" : text(.city)
+        let ids = pathReady(steps.count) ? picked.compactMap { $0?.id } : []
+        return Settings(region: region, city: city, street: text(.street), house: text(.house), group: trim(group),
+                        ids: ids, district: text(.district))
+    }
 }
 
-/// First-launch and "Змінити адресу" screen.
+/// First-launch and "Змінити адресу" screen: region, then the address steps of its source, then the group.
 struct AddressSetupView: View {
     let store: ScheduleStore
     @Bindable var form: AddressForm
@@ -83,29 +150,30 @@ struct AddressSetupView: View {
                     Spacer()
                     LanguageButton(store: store)
                 }
-                Text(tr("Світло показуватиме графік відключень ДТЕК Київських регіональних електромереж для цієї адреси.", "Svitlo will show the DTEK Kyiv Regional Grids outage schedule for this address."))
+                Text(tr("Світло показуватиме графік відключень для цієї адреси.", "Svitlo will show the outage schedule for this address."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                field(tr("Населений пункт", "Settlement"), prompt: tr("напр. м. Бровари", "e.g. м. Бровари"), text: $form.city, suggestions: form.citySuggestions)
-                field(tr("Вулиця", "Street"), prompt: tr("напр. вул. Київська", "e.g. вул. Київська"), text: $form.street, suggestions: form.streetSuggestions)
-                field(tr("Будинок", "House"), prompt: tr("напр. 12", "e.g. 12"), text: $form.house, suggestions: form.houseSuggestions)
-                groupField
+                regionPicker
+                ForEach(Array(form.steps.enumerated()), id: \.offset) { i, step in
+                    field(i, step)
+                }
+                if form.region != "" { groupField }
             }
             .card()
 
-            if form.isLoading {
+            if form.loading {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(tr("Завантажую адреси з сайту ДТЕК…", "Loading addresses from DTEK…"))
+                    Text(tr("Шукаю адреси в джерелі…", "Looking up addresses…"))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else if form.lookupFailed {
-                Text(tr("Не вдалося завантажити підказки з сайту ДТЕК. Введіть адресу вручну.", "Couldn't load suggestions from DTEK. Enter the address manually."))
+                Text(tr("Не вдалося завантажити підказки. Введіть адресу й групу вручну.", "Couldn't load suggestions. Enter the address and group manually."))
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -121,24 +189,43 @@ struct AddressSetupView: View {
                     .disabled(!form.settings.isComplete)
             }
         }
-        .task { await form.loadStreets(store) }
-        .task(id: form.city + "\n" + form.street) { await form.loadHouses(store) }
-        .onChange(of: form.house) { form.autoGroup() }
+        .task(id: form.region + "|" + form.texts.joined(separator: "|") + "|" + form.picked.map { $0?.id ?? "-" }.joined(separator: "|")) {
+            for i in form.steps.indices { await form.loadOptions(i, net: store.lookupNet) }
+            if form.houseGroups.isEmpty { await form.loadGroups(net: store.lookupNet) }
+        }
     }
 
-    private func field(_ title: String, prompt: String, text: Binding<String>, suggestions: [String]) -> some View {
+    private var regionPicker: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            TextField(title, text: text, prompt: Text(prompt))
+            Text(tr("Область", "Region")).font(.caption).foregroundStyle(.secondary)
+            Picker(tr("Область", "Region"), selection: Binding(get: { form.region }, set: { form.setRegion($0) })) {
+                if form.region == "" { Text(tr("Виберіть…", "Choose…")).tag("") }
+                ForEach(Regions.all) { Text($0.name).tag($0.id) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            if let region = Regions.region(form.region) {
+                Text(tr("Джерело: ", "Source: ") + region.source).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func field(_ i: Int, _ step: LookupStep) -> some View {
+        let suggestions = form.suggestions(i)
+        let prompt = step.minQuery > 0 ? tr("почніть вводити назву", "start typing the name") : ""
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(step.title).font(.caption).foregroundStyle(.secondary)
+            TextField(step.title, text: Binding(get: { form.texts[i] }, set: { form.edit(i, $0) }), prompt: Text(prompt))
                 .textFieldStyle(.roundedBorder)
                 .labelsHidden()
+                .disabled(!form.pathReady(i) && !form.lookupFailed)
             if !suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(suggestions, id: \.self) { option in
                         Button {
-                            text.wrappedValue = option
+                            form.pick(option, at: i)
                         } label: {
-                            Text(option)
+                            Text(option.label)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
@@ -148,32 +235,45 @@ struct AddressSetupView: View {
                     }
                 }
                 .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
-                .accessibilityLabel(tr("Підказки: ", "Suggestions: ") + title)
+                .accessibilityLabel(tr("Підказки: ", "Suggestions: ") + step.title)
             }
         }
+    }
+
+    /// Groups to offer as buttons: the house's, or the source's whole list when there is no lookup.
+    private var groupChoices: [String] {
+        if form.houseGroups.count > 1 { return form.houseGroups }
+        if form.steps.isEmpty || form.lookupFailed { return form.provider?.groups ?? [] }
+        return []
     }
 
     private var groupField: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(tr("Група (черга)", "Group (queue)")).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField(tr("Група", "Group"), text: $form.group, prompt: Text(tr("напр. 5.1", "e.g. 5.1")))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(width: 90)
-                if form.houseGroups.count > 1 {
-                    ForEach(form.houseGroups, id: \.self) { g in
-                        Button(g) { form.group = g }
+            TextField(tr("Група", "Group"), text: $form.group, prompt: Text(tr("напр. 5.1", "e.g. 5.1")))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .frame(width: 90)
+            if !groupChoices.isEmpty {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
+                    ForEach(groupChoices, id: \.self) { g in
+                        if form.group == g {
+                            Button(g) {}.buttonStyle(.borderedProminent).accessibilityAddTraits(.isSelected)
+                        } else {
+                            Button(g) { form.group = g }.buttonStyle(.bordered)
+                        }
                     }
                 }
             }
             Group {
-                switch form.houseGroups.count {
-                case 1: Text(tr("Визначено автоматично за даними ДТЕК.", "Detected automatically from DTEK data."))
-                case 2...: Text(tr("ДТЕК вказує для будинку кілька груп. Виберіть свою.", "DTEK lists several groups for this house. Pick yours."))
-                default:
-                    // LocalizedStringKey so the Markdown link stays clickable.
-                    Text(LocalizedStringKey(tr("Групу видно на [dtek-krem.com.ua/ua/shutdowns](https://www.dtek-krem.com.ua/ua/shutdowns) після введення адреси.", "Your group is shown on [dtek-krem.com.ua/ua/shutdowns](https://www.dtek-krem.com.ua/ua/shutdowns) after you enter the address.")))
+                if form.houseGroups.count == 1 {
+                    Text(tr("Визначено автоматично за даними джерела.", "Detected automatically from the source."))
+                } else if form.houseGroups.count > 1 {
+                    Text(tr("Джерело вказує для будинку кілька груп. Виберіть свою.", "The source lists several groups for this house. Pick yours."))
+                } else if form.steps.isEmpty {
+                    Text(tr("Це джерело не шукає за адресою: виберіть свою групу.", "This source has no address search: pick your group."))
+                } else {
+                    Text(tr("Група визначиться після вибору будинку.", "The group is filled in once you pick the house."))
                 }
             }
             .font(.caption2)

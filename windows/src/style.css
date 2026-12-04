@@ -137,6 +137,15 @@ h1 { font-size: 20px; font-weight: 600; margin: 0; }
   border-radius: 6px; padding: 4px 8px; outline: none; user-select: text; -webkit-user-select: text;
 }
 .field input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.field select {
+  font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--tertiary);
+  border-radius: 6px; padding: 4px 6px; outline: none;
+}
+.field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.field input:disabled { opacity: 0.5; }
+.group-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.group-grid:empty { display: none; }
+.group-grid .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .suggestions { display: flex; flex-direction: column; background: var(--tertiary); border-radius: 6px; padding: 2px 0; }
 .suggestions:empty { display: none; }
 .suggestions button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; padding: 3px 6px; cursor: pointer; }

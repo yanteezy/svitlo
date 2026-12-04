@@ -1,15 +1,16 @@
 //! Svitlo for Windows: tray app with a popover, same features as the macOS menu bar app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod providers;
 mod schedule;
 mod scraper;
 mod store;
 mod view;
 
 use chrono::{DateTime, Utc};
-use schedule::{Schedule, Settings, SlotStatus};
+use providers::{Choice, Net};
+use schedule::{Settings, SlotStatus};
 use scraper::{Pending, Scraper};
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use store::AppData;
@@ -39,6 +40,35 @@ fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
+/// The network as providers see it: allow-listed HTTP, and DTEK pages in a hidden window.
+/// Used from blocking threads only (`run_provider`).
+struct LiveNet {
+    app: AppHandle,
+    scraper: &'static Scraper,
+}
+
+impl Net for LiveNet {
+    fn get(&self, url: &str, query: &[(&str, &str)], headers: &[(&str, &str)], max_bytes: u64) -> Result<Vec<u8>, String> {
+        providers::http_get(url, query, headers, max_bytes)
+    }
+
+    fn page(&self, host: &'static str, js: &str, args: serde_json::Value, reload: bool) -> Result<String, String> {
+        tauri::async_runtime::block_on(self.scraper.evaluate(&self.app, host, js, args, reload))
+    }
+}
+
+/// Runs a (blocking) provider call off the async runtime.
+async fn run_provider<T: Send + 'static>(
+    app: &AppHandle,
+    scraper: &'static Scraper,
+    region: &str,
+    call: impl FnOnce(&'static dyn providers::Provider, &LiveNet) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let provider = providers::provider(region).ok_or_else(|| format!("unknown region {region}"))?;
+    let net = LiveNet { app: app.clone(), scraper };
+    tauri::async_runtime::spawn_blocking(move || call(provider, &net)).await.map_err(|e| e.to_string())?
+}
+
 // MARK: - Commands for the popover
 
 #[tauri::command]
@@ -56,7 +86,7 @@ async fn refresh(app: AppHandle) {
 async fn change_address(app: AppHandle, settings: Settings) -> Result<(), String> {
     let settings = settings.trimmed();
     if !settings.is_complete() {
-        return Err(schedule::tr("Заповніть усі поля, група у форматі 5.1", "Fill in all fields; group like 5.1").into());
+        return Err(schedule::tr("Виберіть область, адресу й групу", "Pick the region, address and group").into());
     }
     app.state::<Shared>().data.lock().unwrap().change_address(settings)?;
     publish(&app);
@@ -65,13 +95,20 @@ async fn change_address(app: AppHandle, settings: Settings) -> Result<(), String
 }
 
 #[tauri::command]
-async fn lookup_streets(app: AppHandle) -> Result<HashMap<String, Vec<String>>, String> {
-    LOOKUP.fetch_streets(&app).await
+fn regions() -> Vec<view::RegionView> {
+    view::regions()
 }
 
+/// Options of the next address step after `path` (see Provider::options).
 #[tauri::command]
-async fn lookup_houses(app: AppHandle, city: String, street: String) -> Result<HashMap<String, Vec<String>>, String> {
-    LOOKUP.fetch_houses(&app, &city, &street).await
+async fn lookup_options(app: AppHandle, region: String, path: Vec<Choice>, query: String) -> Result<Vec<Choice>, String> {
+    run_provider(&app, &LOOKUP, &region, move |p, net| p.options(net, &path, &query)).await
+}
+
+/// Groups of the picked house.
+#[tauri::command]
+async fn lookup_house_groups(app: AppHandle, region: String, path: Vec<Choice>) -> Result<Vec<String>, String> {
+    run_provider(&app, &LOOKUP, &region, move |p, net| p.house_groups(net, &path)).await
 }
 
 #[tauri::command]
@@ -98,8 +135,8 @@ fn set_notifications(app: AppHandle, on: bool) {
             &app,
             schedule::tr("Сповіщення увімкнено", "Notifications on"),
             schedule::tr(
-                "Нагадаю за 15 і 5 хв до відключення і повідомлю, якщо ДТЕК змінить графік.",
-                "I'll remind you 15 and 5 min before an outage and tell you when DTEK changes the schedule.",
+                "Нагадаю за 15 і 5 хв до відключення і повідомлю, якщо графік зміниться.",
+                "I'll remind you 15 and 5 min before an outage and tell you when the schedule changes.",
             ),
         );
     }
@@ -158,7 +195,8 @@ async fn refresh_schedule(app: &AppHandle) {
     };
     publish(app);
 
-    let result = SCRAPER.fetch_raw(app, &settings).await.and_then(|raw| Schedule::parse(&raw, now()));
+    let s = settings.clone();
+    let result = run_provider(app, &SCRAPER, &settings.region, move |p, net| p.fetch(net, &s, now())).await;
     {
         let shared = app.state::<Shared>();
         let mut data = shared.data.lock().unwrap();
@@ -336,7 +374,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
 
 // MARK: - Debug mode
 
-/// `Svitlo.exe --scrape` prints the raw DTEK JSON for the saved address once and exits.
+/// `Svitlo.exe --scrape` fetches the saved address's schedule once, prints it and exits.
 fn scrape_once(app: AppHandle) {
     #[cfg(windows)]
     unsafe {
@@ -350,9 +388,9 @@ fn scrape_once(app: AppHandle) {
                 eprintln!("scrape: no address saved yet, open the app first");
                 2
             }
-            Some(s) => match SCRAPER.fetch_raw(&app, &s).await {
-                Ok(json) => {
-                    println!("{json}");
+            Some(s) => match run_provider(&app, &SCRAPER, &s.region.clone(), move |p, net| p.fetch(net, &s, now())).await {
+                Ok(schedule) => {
+                    println!("{}", serde_json::to_string_pretty(&schedule).unwrap_or_default());
                     0
                 }
                 Err(e) => {
@@ -380,8 +418,9 @@ fn main() {
             get_view,
             refresh,
             change_address,
-            lookup_streets,
-            lookup_houses,
+            regions,
+            lookup_options,
+            lookup_house_groups,
             set_notifications,
             set_autostart,
             set_language,

@@ -1,11 +1,10 @@
-//! Schedule model, DTEK parser and the time logic. A line-by-line port of
-//! Sources/Svitlo/PowerSlot.swift, Settings.swift and NotificationManager.swift (macOS);
-//! the tests at the bottom mirror Tests/SvitloTests/ParserTests.swift on the same fixture.
+//! Schedule model and the time logic. A line-by-line port of Sources/Svitlo/PowerSlot.swift,
+//! Settings.swift and NotificationManager.swift (macOS); the tests at the bottom mirror
+//! Tests/SvitloTests/ParserTests.swift on the same fixture. Parsers live in providers/.
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Europe::Kyiv;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // MARK: - UI language (same switch as Sources/Svitlo/Language.swift)
@@ -33,27 +32,110 @@ pub enum SlotStatus {
     Possible,
 }
 
-/// One 30-minute slot of the schedule.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PowerSlot {
+impl SlotStatus {
+    /// The more severe status wins where two overlap.
+    fn severity(self) -> u8 {
+        match self {
+            SlotStatus::On => 0,
+            SlotStatus::Possible => 1,
+            SlotStatus::Off => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DayStatus {
+    Scheduled, // hourly schedule applies (intervals below)
+    NoOutages, // power all day
+    Emergency, // emergency shutdowns: schedules do not apply
+    Unknown,   // nothing published, or not recognised
+}
+
+/// A stretch of one status with exact bounds: countdowns and reminders use these.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Interval {
     pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
     pub status: SlotStatus,
 }
 
-impl PowerSlot {
-    pub fn end(&self) -> DateTime<Utc> {
-        self.start + Duration::minutes(30)
-    }
+/// One 30-minute cell of the grid (drawing only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerSlot {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub status: SlotStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DaySchedule {
-    pub date: DateTime<Utc>, // 00:00 in Kyiv
-    pub slots: Vec<PowerSlot>, // 48 slots
-    pub is_forecast: bool,   // weekly preset, DTEK has not published the actual schedule yet
+    pub date: DateTime<Utc>,      // 00:00 in Kyiv
+    pub status: DayStatus,
+    pub intervals: Vec<Interval>, // cover the whole day for Scheduled / NoOutages, empty otherwise
+    pub is_forecast: bool,        // a weekly plan, not the published schedule yet
 }
 
-/// Live outage for the house from the site's address lookup (often an emergency one).
+impl DaySchedule {
+    pub fn new(date: DateTime<Utc>, status: DayStatus) -> DaySchedule {
+        DaySchedule { date, status, intervals: vec![], is_forecast: false }
+    }
+
+    /// A day from the stretches without power (Off / Possible); the rest of the day has power.
+    /// Overlaps keep the more severe status.
+    pub fn with_outages(date: DateTime<Utc>, outages: &[Interval], is_forecast: bool) -> DaySchedule {
+        let end = at(date, 1440);
+        let clipped: Vec<Interval> = outages
+            .iter()
+            .filter_map(|o| {
+                let (s, e) = (o.start.max(date), o.end.min(end));
+                (s < e).then_some(Interval { start: s, end: e, status: o.status })
+            })
+            .collect();
+        let mut cuts: Vec<DateTime<Utc>> = [date, end].into_iter().chain(clipped.iter().flat_map(|i| [i.start, i.end])).collect();
+        cuts.sort();
+        cuts.dedup();
+        let pieces = cuts
+            .windows(2)
+            .map(|w| {
+                let status = clipped
+                    .iter()
+                    .filter(|i| i.start <= w[0] && w[1] <= i.end)
+                    .map(|i| i.status)
+                    .max_by_key(|s| s.severity())
+                    .unwrap_or(SlotStatus::On);
+                Interval { start: w[0], end: w[1], status }
+            })
+            .collect();
+        DaySchedule {
+            date,
+            status: if clipped.is_empty() { DayStatus::NoOutages } else { DayStatus::Scheduled },
+            intervals: merge(pieces),
+            is_forecast,
+        }
+    }
+
+    /// 48 half-hour cells, each with the most severe status that touches it.
+    pub fn slots(&self) -> Vec<PowerSlot> {
+        let day = kyiv_date(self.date);
+        (0..48u32)
+            .map(|i| {
+                let start = kyiv_at(day, i / 2, i % 2 * 30);
+                let end = start + Duration::minutes(30);
+                let status = self
+                    .intervals
+                    .iter()
+                    .filter(|iv| iv.start < end && iv.end > start)
+                    .map(|iv| iv.status)
+                    .max_by_key(|s| s.severity())
+                    .unwrap_or(SlotStatus::On);
+                PowerSlot { start, end, status }
+            })
+            .collect()
+    }
+}
+
+/// Live outage for the house from the source's address lookup (often an emergency one).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outage {
     pub start: DateTime<Utc>,
@@ -61,40 +143,19 @@ pub struct Outage {
     pub kind: String,
 }
 
-/// A continuous stretch of one status, used for "now" and countdowns.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Interval {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub status: SlotStatus,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Schedule {
     pub days: Vec<DaySchedule>,
-    pub site_update: String, // DTEK's own "updated at", e.g. "03.12.2026 16:32"
+    pub updated_at: Option<DateTime<Utc>>, // when the source last changed the schedule
     pub fetched_at: DateTime<Utc>,
+    #[serde(default)]
     pub outage: Option<Outage>,
-    pub house_groups: Option<Vec<String>>, // should contain Settings::site_group
-}
-
-/// Statuses for the two halves of an hour, per DTEK's `preset.time_type` codes.
-pub fn halves(code: &str) -> (SlotStatus, SlotStatus) {
-    use SlotStatus::*;
-    match code {
-        "yes" => (On, On),
-        "no" => (Off, Off),
-        "maybe" => (Possible, Possible),
-        "first" => (Off, On),
-        "second" => (On, Off),
-        "mfirst" => (Possible, On),
-        "msecond" => (On, Possible),
-        _ => (Possible, Possible), // unknown code: warn rather than claim there is power
-    }
+    #[serde(default)]
+    pub house_groups: Option<Vec<String>>, // groups the source lists for the address
 }
 
 /// Wall-clock time in Kyiv; the earlier instant on ambiguous (DST) hours, the next hour in a gap.
-fn kyiv_at(date: NaiveDate, hour: u32, minute: u32) -> DateTime<Utc> {
+pub fn kyiv_at(date: NaiveDate, hour: u32, minute: u32) -> DateTime<Utc> {
     let naive = date.and_hms_opt(hour, minute, 0).expect("valid time");
     Kyiv.from_local_datetime(&naive)
         .earliest()
@@ -102,92 +163,58 @@ fn kyiv_at(date: NaiveDate, hour: u32, minute: u32) -> DateTime<Utc> {
         .with_timezone(&Utc)
 }
 
-fn kyiv_date(t: DateTime<Utc>) -> NaiveDate {
+pub fn kyiv_date(t: DateTime<Utc>) -> NaiveDate {
     t.with_timezone(&Kyiv).date_naive()
 }
 
-/// "17:43 03.12.2026" in Kyiv time.
-pub fn parse_site_date(text: &str) -> Option<DateTime<Utc>> {
-    let naive = NaiveDateTime::parse_from_str(text, "%H:%M %d.%m.%Y").ok()?;
+/// Kyiv midnight of the day containing `t`.
+pub fn start_of_day(t: DateTime<Utc>) -> DateTime<Utc> {
+    kyiv_at(kyiv_date(t), 0, 0)
+}
+
+/// Kyiv wall-clock `minutes` after the start of `day` (1440 is the next midnight).
+pub fn at(day: DateTime<Utc>, minutes: i64) -> DateTime<Utc> {
+    let d = kyiv_date(day);
+    if minutes >= 1440 {
+        return kyiv_at(d + Duration::days(1), 0, 0);
+    }
+    let m = minutes.max(0) as u32;
+    kyiv_at(d, m / 60, m % 60)
+}
+
+/// Minutes from midnight in "07:45" or "7:45:00"; "24:00" is 1440.
+pub fn minutes(text: &str) -> Option<i64> {
+    let mut parts = text.trim().split(':');
+    let h: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    ((0..=24).contains(&h) && (0..60).contains(&m) && h * 60 + m <= 1440).then_some(h * 60 + m)
+}
+
+/// Kyiv-time interval of `day` between two minute marks; an end before the start runs past midnight.
+pub fn interval(day: DateTime<Utc>, from: i64, to: i64, status: SlotStatus) -> Interval {
+    let end = if to > from { to } else { to + 1440 };
+    let finish = if end > 1440 { at(at(day, 1440), end - 1440) } else { at(day, end) };
+    Interval { start: at(day, from), end: finish, status }
+}
+
+/// A Kyiv-time date in the given chrono format, e.g. "%H:%M %d.%m.%Y" or "%d.%m.%Y".
+pub fn kyiv_datetime(text: &str, format: &str) -> Option<DateTime<Utc>> {
+    let text = text.trim();
+    let naive = NaiveDateTime::parse_from_str(text, format)
+        .ok()
+        .or_else(|| NaiveDate::parse_from_str(text, format).ok().and_then(|d| d.and_hms_opt(0, 0, 0)))?;
     Some(Kyiv.from_local_datetime(&naive).earliest()?.with_timezone(&Utc))
 }
 
-#[derive(Deserialize)]
-struct RawHouse {
-    start_date: Option<String>,
-    end_date: Option<String>,
-    sub_type: Option<String>,
-    sub_type_reason: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-struct Raw {
-    today: i64,
-    update: String,
-    fact: HashMap<String, Option<HashMap<String, String>>>,
-    preset: Option<HashMap<String, HashMap<String, String>>>,
-    house: Option<RawHouse>,
+/// ISO 8601 with or without fractional seconds ("2026-12-03T21:00:01+00:00", "…00.000000Z").
+pub fn iso_date(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text.trim()).ok().map(|d| d.with_timezone(&Utc))
 }
 
 impl Schedule {
-    /// Parses the JSON produced by the scraper's extract JS.
-    pub fn parse(json: &str, fetched_at: DateTime<Utc>) -> Result<Schedule, String> {
-        let raw: Raw = serde_json::from_str(json).map_err(|e| format!("bad JSON: {e}"))?;
-        let today_utc = DateTime::from_timestamp(raw.today, 0).ok_or("bad today")?;
-        let today = kyiv_date(today_utc);
-
-        let day = |date: NaiveDate, hours: &HashMap<String, String>, forecast: bool| DaySchedule {
-            date: kyiv_at(date, 0, 0),
-            slots: (0..24u32)
-                .flat_map(|h| {
-                    let (first, second) = halves(hours.get(&(h + 1).to_string()).map(String::as_str).unwrap_or(""));
-                    [
-                        PowerSlot { start: kyiv_at(date, h, 0), status: first },
-                        PowerSlot { start: kyiv_at(date, h, 30), status: second },
-                    ]
-                })
-                .collect(),
-            is_forecast: forecast,
-        };
-
-        let day_from_fact_or_preset = |date: NaiveDate| -> Option<DaySchedule> {
-            let key = kyiv_at(date, 0, 0).timestamp().to_string();
-            if let Some(Some(hours)) = raw.fact.get(&key) {
-                return Some(day(date, hours, false));
-            }
-            // Preset keys: 1 = Monday … 7 = Sunday.
-            let weekday = date.weekday().number_from_monday().to_string();
-            raw.preset.as_ref()?.get(&weekday).map(|hours| day(date, hours, true))
-        };
-
-        let days: Vec<DaySchedule> = [Some(today), today.succ_opt()]
-            .into_iter()
-            .flatten()
-            .filter_map(day_from_fact_or_preset)
-            .collect();
-        if days.is_empty() {
-            return Err("no days in the schedule".into());
-        }
-
-        let outage = raw.house.as_ref().and_then(|h| {
-            let start = parse_site_date(h.start_date.as_deref()?)?;
-            let end = parse_site_date(h.end_date.as_deref()?)?;
-            (start < end).then(|| Outage { start, end, kind: h.sub_type.clone().unwrap_or_default() })
-        });
-
-        Ok(Schedule {
-            days,
-            site_update: raw.update,
-            fetched_at,
-            outage,
-            house_groups: raw.house.and_then(|h| h.sub_type_reason),
-        })
-    }
-
-    /// Slots merged into continuous intervals, with the live outage laid over them.
+    /// Intervals of all days merged, with the live outage laid over them. Days without a schedule leave gaps.
     pub fn timeline(&self) -> Vec<Interval> {
-        let slots = self.days.iter().flat_map(|d| &d.slots);
-        let mut base = merge(slots.map(|s| Interval { start: s.start, end: s.end(), status: s.status }).collect());
+        let mut base = merge(self.days.iter().flat_map(|d| d.intervals.iter().copied()).collect());
         if let Some(o) = &self.outage {
             base = base
                 .into_iter()
@@ -212,11 +239,11 @@ impl Schedule {
         base
     }
 
-    /// Current interval and the one after it (None when the schedule does not cover `date`).
+    /// Current interval and the one right after it (None when the schedule does not cover `date`).
     pub fn now(&self, date: DateTime<Utc>) -> Option<(Interval, Option<Interval>)> {
         let t = self.timeline();
         let idx = t.iter().position(|i| i.start <= date && date < i.end)?;
-        Some((t[idx], t.get(idx + 1).copied()))
+        Some((t[idx], t.get(idx + 1).copied().filter(|n| n.start == t[idx].end)))
     }
 
     /// The day `offset` days after the one containing `date` (0 = today, 1 = tomorrow), if fetched.
@@ -227,7 +254,7 @@ impl Schedule {
     }
 }
 
-fn merge(intervals: Vec<Interval>) -> Vec<Interval> {
+pub fn merge(intervals: Vec<Interval>) -> Vec<Interval> {
     let mut acc: Vec<Interval> = vec![];
     for i in intervals {
         match acc.last_mut() {
@@ -240,50 +267,62 @@ fn merge(intervals: Vec<Interval>) -> Vec<Interval> {
 
 // MARK: - Settings
 
-/// The user's address and outage group. Nothing is hard-coded: the app asks on first launch.
+pub const DEFAULT_REGION: &str = "dtek-krem";
+
+fn default_region() -> String {
+    DEFAULT_REGION.into()
+}
+
+/// The user's region, address and outage group. Nothing is hard-coded: the app asks on first launch.
+/// Settings saved by 1.0 have no `region` or `ids`: they were all DTEK Kyiv Regional Grids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    pub city: String,   // as DTEK spells it, e.g. "м. Бровари"
-    pub street: String, // e.g. "вул. Київська"
+    #[serde(default = "default_region")]
+    pub region: String, // provider id, e.g. "dtek-krem" (see providers::REGIONS)
+    pub city: String,   // as the source spells it; may be empty
+    pub street: String, // may be empty when the source has no address lookup
     pub house: String,
-    pub group: String, // UI form, e.g. "5.1"
+    pub group: String, // the source's own form: "5.1", "60.1", "7"
+    #[serde(default)]
+    pub ids: Vec<String>, // source ids of the picked address steps, when the provider needs them
+    #[serde(default)]
+    pub district: String, // first lookup step of some sources (Mykolaiv); not shown in the address
 }
 
 impl Settings {
-    /// DTEK's key for the group, e.g. "5.1" → "GPV5.1".
-    pub fn site_group(&self) -> String {
-        format!("GPV{}", self.group)
-    }
-
-    /// "GPV5.1" → "5.1".
-    pub fn group_from_site(key: &str) -> String {
-        key.strip_prefix("GPV").unwrap_or(key).to_string()
-    }
-
+    /// Any non-empty short label; each source has its own scheme.
     pub fn is_valid_group(text: &str) -> bool {
-        let digits = |s: &str| (1..=2).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit());
-        matches!(text.split_once('.'), Some((a, b)) if digits(a) && digits(b))
+        let t = text.trim();
+        !t.is_empty() && t.chars().count() <= 12
     }
 
     pub fn is_complete(&self) -> bool {
-        [&self.city, &self.street, &self.house].iter().all(|s| !s.trim().is_empty()) && Self::is_valid_group(&self.group)
+        Self::is_valid_group(&self.group) && crate::providers::provider(&self.region).is_some_and(|p| p.accepts(self))
     }
 
     pub fn trimmed(&self) -> Settings {
         Settings {
+            region: self.region.trim().into(),
             city: self.city.trim().into(),
             street: self.street.trim().into(),
             house: self.house.trim().into(),
             group: self.group.trim().into(),
+            ids: self.ids.clone(),
+            district: self.district.trim().into(),
         }
     }
 
+    fn place(&self) -> String {
+        [&self.street, &self.house].iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+    }
+
     pub fn address_line(&self) -> String {
-        format!("{} · {}, {}", self.city, self.street, self.house)
+        [self.city.clone(), self.place()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
     pub fn short_address(&self) -> String {
-        format!("{}, {}", self.street, self.house)
+        let place = self.place();
+        if place.is_empty() { self.city.clone() } else { place }
     }
 }
 
@@ -313,7 +352,7 @@ impl Reminder {
 }
 
 /// Reminder times before each upcoming switch to `Off` in the next 24 h.
-/// Forecast days are skipped: they are DTEK's weekly guess, not a plan.
+/// Forecast days are skipped: they are a weekly guess, not a plan.
 pub fn reminders(schedule: &Schedule, now: DateTime<Utc>) -> Vec<Reminder> {
     let horizon = now + Duration::hours(24);
     let forecast_days: Vec<NaiveDate> =
@@ -336,8 +375,8 @@ pub fn reminders(schedule: &Schedule, now: DateTime<Utc>) -> Vec<Reminder> {
         .collect()
 }
 
-/// Days whose actual (non-forecast) slots differ from the previous fetch,
-/// including a day that turned from forecast into DTEK's published schedule.
+/// Days whose actual (non-forecast) schedule differs from the previous fetch,
+/// including a day that turned from a forecast into the published schedule.
 pub fn changed_days(old: &Schedule, new: &Schedule) -> Vec<DateTime<Utc>> {
     new.days
         .iter()
@@ -347,14 +386,14 @@ pub fn changed_days(old: &Schedule, new: &Schedule) -> Vec<DateTime<Utc>> {
                     .days
                     .iter()
                     .find(|b| b.date == day.date)
-                    .is_some_and(|before| before.is_forecast || before.slots != day.slots)
+                    .is_some_and(|before| before.is_forecast || before.status != day.status || before.intervals != day.intervals)
         })
         .map(|d| d.date)
         .collect()
 }
 
 pub fn changed_title(settings: &Settings) -> String {
-    format!("{} {}", tr("ДТЕК змінив графік для групи", "DTEK changed the schedule for group"), settings.group)
+    format!("{} {} {}", tr("Графік для групи", "Schedule for group"), settings.group, tr("змінено", "changed"))
 }
 
 pub fn changed_body(days: &[DateTime<Utc>], now: DateTime<Utc>) -> String {
@@ -458,6 +497,7 @@ pub fn next_text(next: Option<SlotStatus>, end: DateTime<Utc>, now: DateTime<Utc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::dtek;
 
     // Real payload captured from dtek-krem.com.ua on 2026-12-03 (Thursday); shared with the macOS tests.
     const FIXTURE: &str = include_str!("../../../Tests/Fixtures/dtek-2026-12-03.json");
@@ -468,11 +508,19 @@ mod tests {
     }
 
     fn parsed() -> Schedule {
-        Schedule::parse(FIXTURE, Utc::now()).unwrap()
+        dtek::parse(FIXTURE, "5.1", Utc::now()).unwrap()
     }
 
-    fn sample() -> Settings {
-        Settings { city: "м. Тестове".into(), street: "вул. Вигадана".into(), house: "1А".into(), group: "3.2".into() }
+    pub fn sample() -> Settings {
+        Settings {
+            region: DEFAULT_REGION.into(),
+            city: "м. Тестове".into(),
+            street: "вул. Вигадана".into(),
+            house: "1А".into(),
+            group: "3.2".into(),
+            ids: vec![],
+            district: String::new(),
+        }
     }
 
     #[test]
@@ -481,11 +529,12 @@ mod tests {
         assert_eq!(s.days.len(), 2);
         assert!(s.days[0].date == at(0, 0, 0) && !s.days[0].is_forecast);
         assert!(s.days[1].date == at(0, 0, 1) && s.days[1].is_forecast);
-        assert!(s.days.iter().all(|d| d.slots.len() == 48));
-        assert_eq!(s.site_update, "03.12.2026 16:32");
-        assert_eq!(s.house_groups, Some(vec!["GPV5.1".to_string()]));
+        assert_eq!(s.days[0].status, DayStatus::Scheduled);
+        assert!(s.days.iter().all(|d| d.slots().len() == 48));
+        assert_eq!(s.updated_at, kyiv_datetime("03.12.2026 16:32", "%d.%m.%Y %H:%M"));
+        assert_eq!(s.house_groups, Some(vec!["5.1".to_string()]));
 
-        let slots = &s.days[0].slots;
+        let slots = s.days[0].slots();
         assert!(slots[0].start == at(0, 0, 0) && slots[0].status == SlotStatus::Off);
         assert!(slots[2].start == at(1, 0, 0) && slots[2].status == SlotStatus::On);
         assert!(slots[34].status == SlotStatus::On && slots[35].status == SlotStatus::Off);
@@ -513,10 +562,9 @@ mod tests {
 
     #[test]
     fn outage_splits_an_on_interval() {
-        let slots = (0..48).map(|i| PowerSlot { start: at(0, i * 30, 0), status: SlotStatus::On }).collect();
         let s = Schedule {
-            days: vec![DaySchedule { date: at(0, 0, 0), slots, is_forecast: false }],
-            site_update: String::new(),
+            days: vec![DaySchedule::with_outages(at(0, 0, 0), &[], false)],
+            updated_at: None,
             fetched_at: at(0, 0, 0),
             outage: Some(Outage { start: at(10, 15, 0), end: at(11, 0, 0), kind: String::new() }),
             house_groups: None,
@@ -532,9 +580,34 @@ mod tests {
     }
 
     #[test]
-    fn unknown_code_is_possible() {
-        assert_eq!(halves("???"), (SlotStatus::Possible, SlotStatus::Possible));
-        assert_eq!(halves("mfirst"), (SlotStatus::Possible, SlotStatus::On));
+    fn outages_become_intervals() {
+        let iv = |a, b, status| Interval { start: a, end: b, status };
+        let day = DaySchedule::with_outages(
+            at(0, 0, 0),
+            &[
+                iv(at(10, 0, 0), at(12, 0, 0), SlotStatus::Possible),
+                iv(at(11, 0, 0), at(11, 15, 0), SlotStatus::Off), // overlap: the worse status wins
+                iv(at(23, 0, 0), at(1, 0, 1), SlotStatus::Off),  // runs past midnight: clipped
+            ],
+            false,
+        );
+        assert_eq!(day.status, DayStatus::Scheduled);
+        assert_eq!(
+            day.intervals,
+            vec![
+                iv(at(0, 0, 0), at(10, 0, 0), SlotStatus::On),
+                iv(at(10, 0, 0), at(11, 0, 0), SlotStatus::Possible),
+                iv(at(11, 0, 0), at(11, 15, 0), SlotStatus::Off),
+                iv(at(11, 15, 0), at(12, 0, 0), SlotStatus::Possible),
+                iv(at(12, 0, 0), at(23, 0, 0), SlotStatus::On),
+                iv(at(23, 0, 0), at(24, 0, 0), SlotStatus::Off),
+            ]
+        );
+        let slots = day.slots();
+        assert!(slots[22].status == SlotStatus::Off && slots[23].status == SlotStatus::Possible);
+        assert_eq!(DaySchedule::with_outages(at(0, 0, 0), &[], false).status, DayStatus::NoOutages);
+        assert_eq!(interval(at(0, 0, 0), 22 * 60, 60, SlotStatus::Off).end, at(1, 0, 1));
+        assert_eq!((minutes("7:45:00"), minutes("24:00"), minutes("25:00")), (Some(465), Some(1440), None));
     }
 
     #[test]
@@ -566,13 +639,15 @@ mod tests {
         assert!(changed_days(&old, &old).is_empty());
 
         let mut edited = old.clone();
-        edited.days[0].slots[10].status = SlotStatus::Off;
+        let mut outages: Vec<Interval> = edited.days[0].intervals.iter().copied().filter(|i| i.status != SlotStatus::On).collect();
+        outages.push(Interval { start: at(5, 0, 0), end: at(5, 30, 0), status: SlotStatus::Off });
+        edited.days[0] = DaySchedule::with_outages(at(0, 0, 0), &outages, false);
         assert_eq!(changed_days(&old, &edited), vec![at(0, 0, 0)]);
 
         let mut published = old.clone();
         published.days[1].is_forecast = false;
         assert_eq!(changed_days(&old, &published), vec![at(0, 0, 1)]);
-        assert_eq!(changed_title(&sample()), "ДТЕК змінив графік для групи 3.2");
+        assert_eq!(changed_title(&sample()), "Графік для групи 3.2 змінено");
     }
 
     #[test]
@@ -589,13 +664,23 @@ mod tests {
 
     #[test]
     fn group_format() {
-        assert_eq!(sample().site_group(), "GPV3.2");
-        assert_eq!(Settings::group_from_site("GPV5.1"), "5.1");
-        assert!(Settings::is_valid_group("5.1") && Settings::is_valid_group("12.2"));
-        assert!(!Settings::is_valid_group("5") && !Settings::is_valid_group("GPV5.1") && !Settings::is_valid_group(""));
+        assert!(Settings::is_valid_group("5.1") && Settings::is_valid_group("60.1") && Settings::is_valid_group("7"));
+        assert!(!Settings::is_valid_group("") && !Settings::is_valid_group("   ") && !Settings::is_valid_group(&"1".repeat(13)));
         assert!(sample().is_complete());
-        assert!(!Settings { street: " ".into(), ..sample() }.is_complete());
+        assert!(!Settings { street: " ".into(), house: " ".into(), ..sample() }.is_complete());
+        assert!(!Settings { region: "nowhere".into(), ..sample() }.is_complete());
+        let no_lookup = Settings { region: "ivano-frankivsk".into(), city: "".into(), street: "".into(), house: "".into(), ..sample() };
+        assert!(no_lookup.is_complete());
+        assert!(!Settings { region: "ternopil".into(), ..sample() }.is_complete()); // needs city and street ids
         assert_eq!(sample().address_line(), "м. Тестове · вул. Вигадана, 1А");
+        assert_eq!(no_lookup.address_line(), "");
+    }
+
+    #[test]
+    fn migrates_settings_without_region() {
+        let old = r#"{"city":"м. Тестове","street":"вул. Вигадана","house":"1А","group":"3.2"}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s, sample());
     }
 
     #[test]

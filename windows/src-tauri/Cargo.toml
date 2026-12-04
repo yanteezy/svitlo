@@ -1,7 +1,7 @@
 [package]
 name = "svitlo"
-version = "1.0.0"
-description = "Svitlo: DTEK power outage schedule in the Windows tray"
+version = "1.1.0"
+description = "Svitlo: Ukrainian power outage schedule in the Windows tray"
 license = "MIT"
 edition = "2021"
 rust-version = "1.77"
@@ -19,6 +19,7 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 chrono-tz = "0.10"
 tokio = { version = "1", features = ["time", "sync", "macros"] }
+ureq = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

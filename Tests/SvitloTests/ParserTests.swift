@@ -12,13 +12,14 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @Test func parsesTodayFactAndTomorrowForecast() throws {
-    let s = try Schedule.parse(fixture)
+    let s = try DTEKProvider.parse(fixture, group: "5.1")
     #expect(s.days.count == 2)
     #expect(s.days[0].date == today && !s.days[0].isForecast)
     #expect(s.days[1].date == at(0, day: 1) && s.days[1].isForecast)
     #expect(s.days.allSatisfy { $0.slots.count == 48 })
-    #expect(s.siteUpdate == "03.12.2026 16:32")
-    #expect(s.houseGroups == ["GPV5.1"])
+    #expect(s.updatedAt == Schedule.kyivDate("03.12.2026 16:32", format: "dd.MM.yyyy HH:mm"))
+    #expect(s.houseGroups == ["5.1"])
+    #expect(s.days[0].status == .scheduled)
 
     let slots = s.days[0].slots
     #expect(slots[0].start == today && slots[0].status == .off)   // "1": no
@@ -28,12 +29,12 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @Test func parsesLiveOutage() throws {
-    let o = try #require(try Schedule.parse(fixture).outage)
+    let o = try #require(try DTEKProvider.parse(fixture, group: "5.1").outage)
     #expect(o.start == at(17, 43) && o.end == at(21, 43))
 }
 
 @Test func currentAndNextInterval() throws {
-    let s = try Schedule.parse(fixture)
+    let s = try DTEKProvider.parse(fixture, group: "5.1")
     let afternoon = try #require(s.now(at(16)))
     #expect(afternoon.current.status == .on && afternoon.current.start == at(14))
     #expect(afternoon.next?.start == at(17, 30) && afternoon.next?.status == .off)
@@ -44,9 +45,8 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @Test func outageSplitsAnOnInterval() {
-    let slots = (0..<48).map { PowerSlot(start: at(0, $0 * 30), status: .on) }
-    let s = Schedule(days: [DaySchedule(date: today, slots: slots, isForecast: false)], siteUpdate: "",
-                     fetchedAt: today, outage: Outage(start: at(10, 15), end: at(11), kind: ""), houseGroups: nil)
+    let s = Schedule(days: [.withOutages(today, [])], updatedAt: nil,
+                     fetchedAt: today, outage: Outage(start: at(10, 15), end: at(11), kind: ""))
     #expect(s.timeline == [
         Interval(start: today, end: at(10, 15), status: .on),
         Interval(start: at(10, 15), end: at(11), status: .off),
@@ -55,8 +55,9 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @Test func unknownCodeIsPossible() {
-    #expect(Schedule.halves("???") == (.possible, .possible))
-    #expect(Schedule.halves("mfirst") == (.possible, .on))
+    #expect(DTEKProvider.halves("???") == (.possible, .possible))
+    #expect(DTEKProvider.halves("mfirst") == (.possible, .on))
+    #expect(DTEKProvider.group(fromSite: "GPV5.1") == "5.1")
 }
 
 @Test func countdownFormatting() {
@@ -69,7 +70,7 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @MainActor @Test func remindersBeforeNextOutage() throws {
-    let s = try Schedule.parse(fixture)
+    let s = try DTEKProvider.parse(fixture, group: "5.1")
     let r = NotificationManager.reminders(for: s, now: at(16))
     #expect(r.map(\.fire) == [at(17, 15), at(17, 25)])
     #expect(r.allSatisfy { $0.outageStart == at(17, 30) })
@@ -79,23 +80,22 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 }
 
 @MainActor @Test func detectsScheduleChanges() throws {
-    let old = try Schedule.parse(fixture)
+    let old = try DTEKProvider.parse(fixture, group: "5.1")
     #expect(NotificationManager.changedDays(old: old, new: old).isEmpty)
 
     func with(_ days: [DaySchedule]) -> Schedule {
-        Schedule(days: days, siteUpdate: "", fetchedAt: .now, outage: nil, houseGroups: nil)
+        Schedule(days: days, updatedAt: nil, fetchedAt: .now)
     }
-    var slots = old.days[0].slots
-    slots[10] = PowerSlot(start: slots[10].start, status: .off)
-    let edited = with([DaySchedule(date: today, slots: slots, isForecast: false), old.days[1]])
+    let extra = old.days[0].intervals.filter { $0.status != .on } + [Interval(start: at(5), end: at(5, 30), status: .off)]
+    let edited = with([.withOutages(today, extra), old.days[1]])
     #expect(NotificationManager.changedDays(old: old, new: edited) == [today])
 
-    let published = with([old.days[0], DaySchedule(date: old.days[1].date, slots: old.days[1].slots, isForecast: false)])
+    let published = with([old.days[0], DaySchedule(date: old.days[1].date, status: .scheduled, intervals: old.days[1].intervals)])
     #expect(NotificationManager.changedDays(old: old, new: published) == [at(0, day: 1)])
 }
 
 @Test func midnightRollover() throws {
-    let s = try Schedule.parse(fixture)
+    let s = try DTEKProvider.parse(fixture, group: "5.1")
     #expect(s.day(0, from: at(23, 59))?.date == today)
     #expect(s.day(1, from: at(23, 59))?.date == at(0, day: 1))
     // After midnight the cached forecast becomes "today", and there is no "tomorrow" until the next fetch.
@@ -110,7 +110,7 @@ private func at(_ h: Int, _ m: Int = 0, day: Int = 0) -> Date {
 @MainActor @Test func storeShowsCacheWithoutNetwork() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("svitlo-cache-\(UUID()).json")
     defer { try? FileManager.default.removeItem(at: url) }
-    let cached = try Schedule.parse(fixture)
+    let cached = try DTEKProvider.parse(fixture, group: "5.1")
     try JSONEncoder().encode(cached).write(to: url)
     let defaults = freshDefaults()
     sample.save(to: defaults)
@@ -141,12 +141,43 @@ private func freshDefaults() -> UserDefaults {
 }
 
 @Test func groupFormat() {
-    #expect(sample.siteGroup == "GPV3.2")
-    #expect(Settings.group(fromSite: "GPV5.1") == "5.1")
-    #expect(Settings.isValidGroup("5.1") && Settings.isValidGroup("12.2"))
-    #expect(!Settings.isValidGroup("5") && !Settings.isValidGroup("GPV5.1") && !Settings.isValidGroup(""))
+    // Each source has its own labels: free-form, just short and non-empty.
+    #expect(Settings.isValidGroup("5.1") && Settings.isValidGroup("60.1") && Settings.isValidGroup("7"))
+    #expect(!Settings.isValidGroup("") && !Settings.isValidGroup("   ") && !Settings.isValidGroup(String(repeating: "1", count: 13)))
     #expect(sample.isComplete)
-    #expect(!Settings(city: "м. Тестове", street: " ", house: "1", group: "3.2").isComplete)
+    #expect(!Settings(city: "м. Тестове", street: " ", house: " ", group: "3.2").isComplete)
+    #expect(!Settings(region: "nowhere", city: "", street: "", house: "1", group: "3.2").isComplete)
+    // No address lookup: the group alone is enough.
+    #expect(Settings(region: "ivano-frankivsk", city: "", street: "", house: "", group: "4.2").isComplete)
+    // Ternopil needs the source's city and street ids.
+    #expect(!Settings(region: "ternopil", city: "м. Тестове", street: "вул. Вигадана", house: "1", group: "3.2").isComplete)
+}
+
+@Test func migratesSettingsWithoutRegion() throws {
+    let old = #"{"city":"м. Тестове","street":"вул. Вигадана","house":"1А","group":"3.2"}"#
+    let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
+    #expect(s.region == "dtek-krem" && s.ids.isEmpty && s.district == "")
+    #expect(s == sample)
+}
+
+@Test func outagesBecomeIntervals() {
+    let day = DaySchedule.withOutages(today, [
+        Interval(start: at(10), end: at(12), status: .possible),
+        Interval(start: at(11), end: at(11, 15), status: .off),   // overlap: the worse status wins
+        Interval(start: at(23), end: at(1, day: 1), status: .off), // runs past midnight: clipped
+    ])
+    #expect(day.status == .scheduled)
+    #expect(day.intervals == [
+        Interval(start: today, end: at(10), status: .on),
+        Interval(start: at(10), end: at(11), status: .possible),
+        Interval(start: at(11), end: at(11, 15), status: .off),
+        Interval(start: at(11, 15), end: at(12), status: .possible),
+        Interval(start: at(12), end: at(23), status: .on),
+        Interval(start: at(23), end: at(24), status: .off),
+    ])
+    // A 15-minute outage marks its whole half-hour cell; exact bounds stay in `intervals`.
+    #expect(day.slots[22].status == .off && day.slots[23].status == .possible)
+    #expect(DaySchedule.withOutages(today, []).status == .noOutages)
 }
 
 @MainActor @Test func changingAddressDropsOldSchedule() throws {
@@ -154,7 +185,7 @@ private func freshDefaults() -> UserDefaults {
     sample.save(to: defaults)
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("svitlo-cache-\(UUID()).json")
     defer { try? FileManager.default.removeItem(at: url) }
-    try JSONEncoder().encode(try Schedule.parse(fixture)).write(to: url)
+    try JSONEncoder().encode(try DTEKProvider.parse(fixture, group: "5.1")).write(to: url)
 
     let store = ScheduleStore(cacheURL: url, defaults: defaults)
     #expect(store.schedule != nil && store.settings == sample)

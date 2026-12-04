@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Офіційний графік ДТЕК
-    url: https://www.dtek-krem.com.ua/ua/shutdowns
-    about: Питання щодо самих відключень — до ДТЕК, а не сюди.
+  - name: Офіційні графіки джерел
+    url: https://github.com/yanteezy/svitlo#supported-regions
+    about: Питання щодо самих відключень — до вашого обленерго чи ДТЕК, а не сюди. Список джерел у README.

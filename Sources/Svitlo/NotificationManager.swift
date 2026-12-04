@@ -12,8 +12,8 @@ enum NotificationManager {
 
     static func confirmEnabled() {
         post(id: "enabled", title: tr("Сповіщення увімкнено", "Notifications on"),
-             body: tr("Нагадаю за 15 і 5 хв до відключення і повідомлю, якщо ДТЕК змінить графік.",
-                      "I'll remind you 15 and 5 min before an outage and tell you when DTEK changes the schedule."), after: nil)
+             body: tr("Нагадаю за 15 і 5 хв до відключення і повідомлю, якщо графік зміниться.",
+                      "I'll remind you 15 and 5 min before an outage and tell you when the schedule changes."), after: nil)
     }
 
     static func cancelAll() {
@@ -36,7 +36,7 @@ enum NotificationManager {
             if !changed.isEmpty {
                 let names = changed.map { Schedule.kyiv.isDate($0, inSameDayAs: now) ? tr("сьогодні", "today") : tr("завтра", "tomorrow") }
                 post(id: "changed-\(Int(now.timeIntervalSince1970))",
-                     title: tr("ДТЕК змінив графік для групи \(settings.group)", "DTEK changed the schedule for group \(settings.group)"),
+                     title: tr("Графік для групи \(settings.group) змінено", "Schedule for group \(settings.group) changed"),
                      body: tr("Оновлено графік на \(names.joined(separator: " і ")). Відкрийте ⚡, щоб переглянути.",
                               "Updated schedule for \(names.joined(separator: " and ")). Open ⚡ to see it."),
                      after: nil)
@@ -67,7 +67,7 @@ enum NotificationManager {
     static func changedDays(old: Schedule, new: Schedule) -> [Date] {
         new.days.filter { day in
             guard !day.isForecast, let before = old.days.first(where: { $0.date == day.date }) else { return false }
-            return before.isForecast || before.slots != day.slots
+            return before.isForecast || before.status != day.status || before.intervals != day.intervals
         }.map(\.date)
     }
 

@@ -226,8 +226,8 @@ struct PopoverView: View {
 
     private func groupWarning(_ settings: Settings) -> String? {
         guard let groups = store.schedule?.houseGroups, !groups.isEmpty,
-              !groups.contains(settings.siteGroup) else { return nil }
-        return tr("ДТЕК вказує для будинку іншу групу: ", "DTEK lists another group for this house: ") + "\(groups.map(Settings.group(fromSite:)).joined(separator: ", "))"
+              !groups.contains(settings.group) else { return nil }
+        return tr("Джерело вказує для будинку іншу групу: ", "The source lists another group for this house: ") + groups.joined(separator: ", ")
     }
 
     // MARK: Status card
@@ -277,11 +277,27 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label(tr("Немає даних на зараз", "No data for now"), systemImage: "bolt.trianglebadge.exclamationmark")
                     .font(.headline)
-                Text(store.isRefreshing ? tr("Завантажую графік ДТЕК…", "Loading the DTEK schedule…") : tr("Натисніть ↻, щоб завантажити графік.", "Press ↻ to load the schedule."))
+                Text(emptyText)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+        }
+    }
+
+    private var emptyText: String {
+        if store.isRefreshing { return tr("Завантажую графік…", "Loading the schedule…") }
+        guard let schedule = store.schedule else { return tr("Натисніть ↻, щоб завантажити графік.", "Press ↻ to load the schedule.") }
+        return Self.dayMessage(schedule.day(0, from: store.clock)?.status)
+    }
+
+    /// What to say instead of the grid for a day without an hourly schedule.
+    static func dayMessage(_ status: DayStatus?) -> String {
+        switch status {
+        case .emergency: tr("Екстрені відключення: графіки не діють.", "Emergency shutdowns: schedules do not apply.")
+        case .noOutages: tr("Відключень не заплановано.", "No outages planned.")
+        default: tr("Джерело ще не опублікувало графік на цей день.", "The source hasn't published a schedule for this day yet.")
         }
     }
 
@@ -306,17 +322,18 @@ struct PopoverView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            if let day = store.schedule?.day(showTomorrow ? 1 : 0, from: store.clock) {
+            if let day = store.schedule?.day(showTomorrow ? 1 : 0, from: store.clock), day.status == .scheduled || day.status == .noOutages {
                 if day.isForecast {
-                    Label(tr("Прогноз за тижневим графіком: ДТЕК ще не опублікував точний", "Forecast from the weekly plan: DTEK hasn't published the exact schedule yet"), systemImage: "info.circle")
+                    Label(tr("Прогноз за тижневим графіком: точний ще не опубліковано", "Forecast from the weekly plan: the exact schedule isn't published yet"), systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 DayGrid(day: day, outage: store.schedule?.outage, now: store.clock)
                 legend
             } else {
-                Text(tr("Графіка на цей день ще немає", "No schedule for this day yet"))
+                Text(Self.dayMessage(store.schedule?.day(showTomorrow ? 1 : 0, from: store.clock)?.status))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, minHeight: 120)
             }
         }
@@ -346,7 +363,7 @@ struct PopoverView: View {
                     get: { store.notificationsEnabled },
                     set: { on in Task { await store.setNotifications(on) } }
                 ))
-                .help(tr("За 15 і 5 хв до відключення та коли ДТЕК змінює графік", "15 and 5 min before an outage and when DTEK changes the schedule"))
+                .help(tr("За 15 і 5 хв до відключення та коли змінюється графік", "15 and 5 min before an outage and when the schedule changes"))
                 Spacer()
                 Toggle(tr("Автозапуск", "Launch at login"), isOn: Binding(
                     get: { store.launchAtLogin },
@@ -372,7 +389,7 @@ struct PopoverView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 if let s = store.schedule {
-                    Text(tr("Графік ДТЕК від ", "DTEK schedule of ") + s.siteUpdate)
+                    sourceLine(s)
                     Text(tr("Перевірено ", "Checked ") + checkedText(s.fetchedAt))
                         .foregroundStyle(isStale(s) ? .orange : .secondary)
                 }
@@ -410,6 +427,18 @@ struct PopoverView: View {
         f.locale = Lang.current.locale
         f.dateTimeStyle = .named
         return f.localizedString(for: date, relativeTo: max(store.clock, date))
+    }
+
+    /// "YASNO", then "Оновлено 03.12.2026, 16:32", orange when the source hasn't changed it for over 72 h.
+    @ViewBuilder private func sourceLine(_ s: Schedule) -> some View {
+        let source = store.settings.flatMap { Regions.region($0.region)?.source } ?? ""
+        Text(source)
+        if let updated = s.updatedAt {
+            let old = store.clock.timeIntervalSince(updated) > 72 * 3600
+            Text(tr("Оновлено ", "Updated ") + updated.formatted(Date.FormatStyle(date: .numeric, time: .shortened, locale: Lang.current.locale, timeZone: Schedule.kyiv.timeZone))
+                 + (old ? tr(" · можливо застарілий", " · may be outdated") : ""))
+                .foregroundStyle(old ? .orange : .secondary)
+        }
     }
 
     private func isStale(_ s: Schedule) -> Bool {

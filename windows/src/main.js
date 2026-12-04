@@ -10,30 +10,27 @@ let view = null;
 let editing = false;
 let showTomorrow = new URLSearchParams(location.search).has("tomorrow");
 
-// Address form state (see AddressForm in AddressSetupView.swift).
-const form = { city: "", street: "", house: "", group: "" };
-let streets = {}; // city → [street]
-let houses = {}; // house → ["GPV5.1", …]
-let housesKey = "";
-let loading = false;
+// Address form state (see AddressForm in AddressSetupView.swift): the region, what was typed at
+// each lookup step of its source, the picked options and the source's options to suggest from.
+let regions = []; // from Rust: [{id, name, source, city, steps: [{kind, title, minQuery}], groups, needsIds}]
+const form = { region: "", texts: [], picked: [], group: "", options: {}, houseGroups: [] };
+let loading = 0;
 let lookupFailed = false;
+const timers = {};
 
 // Static labels in English; everything else comes translated from Rust (view.language).
 const EN = {
   "Немає даних на зараз": "No data for now",
-  "Завантажую графік ДТЕК…": "Loading the DTEK schedule…",
-  "Натисніть ↻, щоб завантажити графік.": "Press ↻ to load the schedule.",
   "Минуло поточного проміжку": "Elapsed in current period",
-  "Прогноз за тижневим графіком: ДТЕК ще не опублікував точний": "Forecast from the weekly plan: DTEK hasn't published the exact schedule yet",
+  "Прогноз за тижневим графіком: точний ще не опубліковано": "Forecast from the weekly plan: the exact schedule isn't published yet",
   "Є світло": "On",
   "Немає": "Off",
   "Можливо": "Possible",
-  "Графіка на цей день ще немає": "No schedule for this day yet",
   "День": "Day",
   "Сьогодні": "Today",
   "Завтра": "Tomorrow",
   "Змінити адресу": "Change address",
-  "За 15 і 5 хв до відключення та коли ДТЕК змінює графік": "15 and 5 min before an outage and when DTEK changes the schedule",
+  "За 15 і 5 хв до відключення та коли змінюється графік": "15 and 5 min before an outage and when the schedule changes",
   "Сповіщення": "Notifications",
   "Запускати «Світло» при вході в систему": "Start Svitlo when you log in",
   "Автозапуск": "Launch at login",
@@ -41,24 +38,22 @@ const EN = {
   "Оновити графік": "Refresh schedule",
   "Вийти": "Quit",
   "Вкажіть адресу": "Enter your address",
-  "Світло показуватиме графік відключень ДТЕК Київських регіональних електромереж для цієї адреси.": "Svitlo will show the DTEK Kyiv Regional Grids outage schedule for this address.",
-  "Населений пункт": "Settlement",
-  "напр. м. Бровари": "e.g. м. Бровари",
-  "Вулиця": "Street",
-  "напр. вул. Київська": "e.g. вул. Київська",
-  "Будинок": "House",
-  "напр. 12": "e.g. 12",
+  "Світло показуватиме графік відключень для цієї адреси.": "Svitlo will show the outage schedule for this address.",
+  "Область": "Region",
+  "Виберіть…": "Choose…",
+  "Джерело:": "Source:",
+  "почніть вводити назву": "start typing the name",
   "Група (черга)": "Group (queue)",
   "напр. 5.1": "e.g. 5.1",
   "Скасувати": "Cancel",
   "Зберегти": "Save",
-  "Визначено автоматично за даними ДТЕК.": "Detected automatically from DTEK data.",
-  "ДТЕК вказує для будинку кілька груп. Виберіть свою.": "DTEK lists several groups for this house. Pick yours.",
-  "Завантажую адреси з сайту ДТЕК…": "Loading addresses from DTEK…",
-  "Не вдалося завантажити підказки з сайту ДТЕК. Введіть адресу вручну.": "Couldn't load suggestions from DTEK. Enter the address manually.",
-  "Підказки:": "Suggestions:",
-  "Групу видно на": "Your group is shown on",
-  "після введення адреси.": "after you enter the address."
+  "Визначено автоматично за даними джерела.": "Detected automatically from the source.",
+  "Джерело вказує для будинку кілька груп. Виберіть свою.": "The source lists several groups for this house. Pick yours.",
+  "Це джерело не шукає за адресою: виберіть свою групу.": "This source has no address search: pick your group.",
+  "Група визначиться після вибору будинку.": "The group is filled in once you pick the house.",
+  "Шукаю адреси в джерелі…": "Looking up addresses…",
+  "Не вдалося завантажити підказки. Введіть адресу й групу вручну.": "Couldn't load suggestions. Enter the address and group manually.",
+  "Підказки:": "Suggestions:"
 };
 const t = (s) => (view?.language === "en" ? EN[s] ?? s : s);
 
@@ -85,7 +80,7 @@ function statusCard(v) {
   if (!s) {
     return `<section class="card status">
       <div class="row">${icon("none")}<div><div style="font-weight:600">${t("Немає даних на зараз")}</div>
-      <div class="status-next">${v.isRefreshing ? t("Завантажую графік ДТЕК…") : t("Натисніть ↻, щоб завантажити графік.")}</div></div></div>
+      <div class="status-next">${esc(v.empty)}</div></div></div>
     </section>`;
   }
   return `<section class="card status">
@@ -102,8 +97,8 @@ function statusCard(v) {
 
 function dayCard(v) {
   const day = showTomorrow ? v.tomorrow : v.today;
-  const grid = day
-    ? `${day.isForecast ? `<div class="caption">ⓘ ${t("Прогноз за тижневим графіком: ДТЕК ще не опублікував точний")}</div>` : ""}
+  const grid = day && !day.message
+    ? `${day.isForecast ? `<div class="caption">ⓘ ${t("Прогноз за тижневим графіком: точний ще не опубліковано")}</div>` : ""}
        <div class="grid">${day.hours
          .map(
            (h) => `<div class="hour"><div class="halves">${h.slots
@@ -112,7 +107,7 @@ function dayCard(v) {
          )
          .join("")}</div>
        <div class="legend caption2"><span><i class="slot on"></i>${t("Є світло")}</span><span><i class="slot off"></i>${t("Немає")}</span><span><i class="slot possible"></i>${t("Можливо")}</span></div>`
-    : `<div class="empty">${t("Графіка на цей день ще немає")}</div>`;
+    : `<div class="empty">${esc(day?.message ?? v.empty)}</div>`;
   return `<section class="card day">
     <div class="segmented" role="group" aria-label="${t("День")}">
       <button data-day="0" aria-pressed="${!showTomorrow}">${t("Сьогодні")}</button>
@@ -134,7 +129,7 @@ function schedulePane(v) {
     ${dayCard(v)}
     <div style="padding:0 4px">
       <div class="row">
-        <label class="switch" title="${t("За 15 і 5 хв до відключення та коли ДТЕК змінює графік")}"><input type="checkbox" data-toggle="notifications" ${v.notifications ? "checked" : ""}/>${t("Сповіщення")}</label>
+        <label class="switch" title="${t("За 15 і 5 хв до відключення та коли змінюється графік")}"><input type="checkbox" data-toggle="notifications" ${v.notifications ? "checked" : ""}/>${t("Сповіщення")}</label>
         <span class="spacer"></span>
         <label class="switch" title="${t("Запускати «Світло» при вході в систему")}"><input type="checkbox" data-toggle="autostart" ${v.autostart ? "checked" : ""}/>${t("Автозапуск")}</label>
       </div>
@@ -142,7 +137,8 @@ function schedulePane(v) {
     </div>
     <div class="row" style="padding:0 4px">
       <div class="caption2" style="flex:1">
-        ${v.siteUpdate ? `<div>${esc(v.siteUpdate)}</div>` : ""}
+        ${v.source ? `<div>${esc(v.source)}</div>` : ""}
+        ${v.updated ? `<div class="${v.sourceStale ? "warning" : ""}">${esc(v.updated)}</div>` : ""}
         ${v.checked ? `<div class="${v.stale ? "warning" : ""}">${esc(v.checked)}</div>` : ""}
         ${v.lastError ? `<div class="warning" title="${esc(v.lastError)}">${t("Не вдалося оновити")}</div>` : ""}
       </div>
@@ -155,6 +151,9 @@ function schedulePane(v) {
 
 // MARK: - Address form
 
+const region = () => regions.find((r) => r.id === form.region);
+const steps = () => region()?.steps ?? [];
+
 /** Up to 6 options containing `query`, shortest first; none once the field matches an option exactly. */
 function suggestions(query, options) {
   const q = query.trim().toLowerCase();
@@ -164,28 +163,162 @@ function suggestions(query, options) {
     .sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0))
     .slice(0, 6);
 }
-const houseGroups = () => (houses[form.house] ?? []).map((g) => g.replace(/^GPV/, ""));
-const isValidGroup = (g) => /^\d{1,2}\.\d{1,2}$/.test(g);
-const isComplete = () => form.city.trim() && form.street.trim() && form.house.trim() && isValidGroup(form.group.trim());
+const stepSuggestions = (i) =>
+  form.picked[i] ? [] : suggestions(form.texts[i], (form.options[i] ?? []).map((c) => c.label)).map((l) => form.options[i].find((c) => c.label === l));
+
+/** The steps before `i` are all picked from the source's options. */
+const pathReady = (i) => form.picked.slice(0, i).every(Boolean);
+const isValidGroup = (g) => g.trim().length > 0 && g.trim().length <= 12;
+
+function setRegion(id) {
+  form.region = id;
+  form.texts = steps().map(() => "");
+  form.picked = steps().map(() => null);
+  form.options = {};
+  form.houseGroups = [];
+  form.group = "";
+  lookupFailed = false;
+}
+
+function loadSettings(s) {
+  setRegion(s.region);
+  steps().forEach((step, i) => {
+    const text = { district: s.district, city: s.city, street: s.street, house: s.house }[step.kind] ?? "";
+    form.texts[i] = text;
+    form.picked[i] = s.ids.length === steps().length ? { id: s.ids[i], label: text, groups: [] } : null;
+  });
+  form.group = s.group;
+}
+
+/** Clears the steps after `i` (their options depend on it). */
+function clearAfter(i) {
+  for (let j = i + 1; j < steps().length; j++) {
+    form.texts[j] = "";
+    form.picked[j] = null;
+    delete form.options[j];
+    setInput(j, "");
+  }
+  form.houseGroups = [];
+}
+
+function pick(i, choice) {
+  form.texts[i] = choice.label;
+  form.picked[i] = choice;
+  setInput(i, choice.label);
+  clearAfter(i);
+  sync();
+}
+
+function edit(i, text) {
+  form.texts[i] = text;
+  if (form.picked[i]?.label === text) return;
+  form.picked[i] = null;
+  clearAfter(i);
+  // Typing an option in full counts as picking it.
+  const exact = form.options[i]?.find((c) => c.label === text);
+  if (exact) return pick(i, exact);
+  if (steps()[i].minQuery > 0) {
+    clearTimeout(timers[i]);
+    timers[i] = setTimeout(() => loadOptions(i), 400); // let the user finish typing
+  }
+}
+
+const pathOf = (i) => form.picked.slice(0, i).map((c) => ({ id: c.id, label: c.label, groups: c.groups ?? [] }));
+
+/** Fetches the options of step `i` once its path is picked (searchable steps: once enough is typed). */
+async function loadOptions(i) {
+  const step = steps()[i];
+  if (!step || !pathReady(i) || form.picked[i] || !tauri) return;
+  const query = form.texts[i].trim();
+  if (step.minQuery > 0 ? query.length < step.minQuery : form.options[i]) return;
+  const key = form.region + JSON.stringify(pathOf(i)) + query;
+  loading++; updateForm();
+  try {
+    const found = await invoke("lookup_options", { region: form.region, path: pathOf(i), query });
+    if (key !== form.region + JSON.stringify(pathOf(i)) + form.texts[i].trim()) return; // stale
+    form.options[i] = found;
+    const exact = found.find((c) => c.label === form.texts[i]);
+    if (exact) pick(i, exact);
+  } catch { lookupFailed = true; }
+  finally { loading--; updateForm(); }
+}
+
+/** Groups of the picked house; fills the group when there is exactly one. */
+async function loadGroups() {
+  const n = steps().length;
+  if (!n || !pathReady(n) || form.houseGroups.length || !tauri) return;
+  const key = form.region + JSON.stringify(pathOf(n));
+  loading++; updateForm();
+  try {
+    const groups = await invoke("lookup_house_groups", { region: form.region, path: pathOf(n) });
+    if (key !== form.region + JSON.stringify(pathOf(n))) return;
+    form.houseGroups = groups;
+    if (groups.length === 1) setGroup(groups[0]);
+  } catch { lookupFailed = true; }
+  finally { loading--; updateForm(); }
+}
+
+/** Loads whatever the current path makes available: the next list, or the house's groups. */
+function sync() {
+  steps().forEach((step, i) => { if (step.minQuery === 0) loadOptions(i); });
+  loadGroups();
+  updateForm();
+}
+
+function formSettings() {
+  const text = (kind) => { const i = steps().findIndex((s) => s.kind === kind); return i < 0 ? "" : form.texts[i].trim(); };
+  const n = steps().length;
+  return {
+    region: form.region,
+    city: text("city") || region()?.city || "",
+    street: text("street"),
+    house: text("house"),
+    group: form.group.trim(),
+    ids: pathReady(n) ? form.picked.map((c) => c.id) : [],
+    district: text("district"),
+  };
+}
+
+function isComplete() {
+  const r = region(), s = formSettings();
+  if (!r || !isValidGroup(s.group)) return false;
+  if (r.needsIds) return s.ids.length === steps().length && !!s.house;
+  return !steps().length || !!s.house;
+}
+
+/** Groups to offer as buttons: the house's, or the source's whole list when there is no lookup. */
+function groupChoices() {
+  if (form.houseGroups.length > 1) return form.houseGroups;
+  if (!steps().length || lookupFailed) return region()?.groups ?? [];
+  return [];
+}
 
 function setupPane() {
-  const field = (name, title, prompt) => `<div class="field">
-      <label class="caption" for="f-${name}">${title}</label>
-      <input id="f-${name}" data-field="${name}" placeholder="${prompt}" value="${esc(form[name])}" autocomplete="off" spellcheck="false"/>
-      <div class="suggestions" data-for="${name}" aria-label="${t("Підказки:")} ${title}"></div>
+  const r = region();
+  const field = (step, i) => `<div class="field">
+      <label class="caption" for="f-${i}">${esc(step.title)}</label>
+      <input id="f-${i}" data-step="${i}" placeholder="${step.minQuery > 0 ? t("почніть вводити назву") : ""}" value="${esc(form.texts[i])}" autocomplete="off" spellcheck="false"/>
+      <div class="suggestions" data-for="${i}" aria-label="${t("Підказки:")} ${esc(step.title)}"></div>
     </div>`;
   return `
     <div><div class="row"><h1>${t("Вкажіть адресу")}</h1><span class="spacer"></span><button class="btn" data-action="lang" title="${view?.language === "en" ? "Українською" : "Switch to English"}">${view?.language === "en" ? "UA" : "EN"}</button></div>
-      <div class="caption" style="margin-top:4px">${t("Світло показуватиме графік відключень ДТЕК Київських регіональних електромереж для цієї адреси.")}</div></div>
+      <div class="caption" style="margin-top:4px">${t("Світло показуватиме графік відключень для цієї адреси.")}</div></div>
     <section class="card fields">
-      ${field("city", t("Населений пункт"), t("напр. м. Бровари"))}
-      ${field("street", t("Вулиця"), t("напр. вул. Київська"))}
-      ${field("house", t("Будинок"), t("напр. 12"))}
       <div class="field">
-        <label class="caption" for="f-group">${t("Група (черга)")}</label>
-        <div class="group-row"><input id="f-group" data-field="group" placeholder="${t("напр. 5.1")}" value="${esc(form.group)}" autocomplete="off"/><span id="group-choices" class="row" style="gap:6px"></span></div>
-        <div class="caption2" id="group-hint"></div>
+        <label class="caption" for="f-region">${t("Область")}</label>
+        <select id="f-region" data-region>
+          ${form.region ? "" : `<option value="" selected>${t("Виберіть…")}</option>`}
+          ${regions.map((x) => `<option value="${esc(x.id)}" ${x.id === form.region ? "selected" : ""}>${esc(x.name)}</option>`).join("")}
+        </select>
+        ${r ? `<div class="caption2">${t("Джерело:")} ${esc(r.source)}</div>` : ""}
       </div>
+      ${steps().map(field).join("")}
+      ${r ? `<div class="field">
+        <label class="caption" for="f-group">${t("Група (черга)")}</label>
+        <div class="group-row"><input id="f-group" data-field="group" placeholder="${t("напр. 5.1")}" value="${esc(form.group)}" autocomplete="off"/></div>
+        <div class="group-grid" id="group-choices"></div>
+        <div class="caption2" id="group-hint"></div>
+      </div>` : ""}
     </section>
     <div id="lookup-status" class="caption"></div>
     <div class="row">
@@ -197,63 +330,49 @@ function setupPane() {
 
 /** Updates suggestions, hints and the Save button without touching the inputs (keeps focus). */
 function updateForm() {
-  const lists = {
-    city: suggestions(form.city, Object.keys(streets)),
-    street: suggestions(form.street, streets[form.city] ?? []),
-    house: suggestions(form.house, Object.keys(houses)),
-  };
-  for (const [name, options] of Object.entries(lists)) {
-    const box = app.querySelector(`.suggestions[data-for="${name}"]`);
-    if (box) box.innerHTML = options.map((o) => `<button data-pick="${name}" data-value="${esc(o)}">${esc(o)}</button>`).join("");
-  }
-  const groups = houseGroups();
+  steps().forEach((step, i) => {
+    const input = app.querySelector(`[data-step="${i}"]`);
+    if (input) input.disabled = !pathReady(i) && !lookupFailed;
+    const box = app.querySelector(`.suggestions[data-for="${i}"]`);
+    if (box) box.innerHTML = stepSuggestions(i).map((c, j) => `<button data-pick="${i}" data-idx="${form.options[i].indexOf(c)}">${esc(c.label)}</button>`).join("");
+  });
   const choices = app.querySelector("#group-choices");
-  if (choices) choices.innerHTML = groups.length > 1 ? groups.map((g) => `<button class="btn" data-group="${esc(g)}">${esc(g)}</button>`).join("") : "";
+  if (choices) {
+    choices.innerHTML = groupChoices()
+      .map((g) => `<button class="btn" data-group="${esc(g)}" aria-pressed="${form.group === g}">${esc(g)}</button>`)
+      .join("");
+  }
   const hint = app.querySelector("#group-hint");
   if (hint) {
-    hint.innerHTML =
-      groups.length === 1 ? t("Визначено автоматично за даними ДТЕК.")
-      : groups.length > 1 ? t("ДТЕК вказує для будинку кілька груп. Виберіть свою.")
-      : `${t("Групу видно на")} <a href="https://www.dtek-krem.com.ua/ua/shutdowns" target="_blank" rel="noreferrer">dtek-krem.com.ua/ua/shutdowns</a> ${t("після введення адреси.")}`;
+    hint.textContent =
+      form.houseGroups.length === 1 ? t("Визначено автоматично за даними джерела.")
+      : form.houseGroups.length > 1 ? t("Джерело вказує для будинку кілька груп. Виберіть свою.")
+      : !steps().length ? t("Це джерело не шукає за адресою: виберіть свою групу.")
+      : t("Група визначиться після вибору будинку.");
   }
   const status = app.querySelector("#lookup-status");
   if (status) {
-    status.innerHTML = loading ? t("Завантажую адреси з сайту ДТЕК…")
-      : lookupFailed ? `<span class="warning">${t("Не вдалося завантажити підказки з сайту ДТЕК. Введіть адресу вручну.")}</span>` : "";
+    status.innerHTML = loading ? t("Шукаю адреси в джерелі…")
+      : lookupFailed ? `<span class="warning">${t("Не вдалося завантажити підказки. Введіть адресу й групу вручну.")}</span>` : "";
   }
   const save = app.querySelector('[data-action="save"]');
   if (save) save.disabled = !isComplete();
   fit();
 }
 
-function setInput(name, value) {
-  form[name] = value;
-  const input = app.querySelector(`[data-field="${name}"]`);
+function setInput(i, value) {
+  const input = app.querySelector(`[data-step="${i}"]`);
   if (input && input.value !== value) input.value = value;
 }
 
-function autoGroup() {
-  const groups = houseGroups();
-  if (groups.length === 1) setInput("group", groups[0]);
+function setGroup(g) {
+  form.group = g;
+  const input = app.querySelector('[data-field="group"]');
+  if (input && input.value !== g) input.value = g;
 }
 
-async function loadStreets() {
-  if (Object.keys(streets).length || !tauri) return;
-  loading = true; updateForm();
-  try { streets = await invoke("lookup_streets"); } catch { lookupFailed = true; }
-  loading = false; updateForm();
-}
-
-async function loadHouses() {
-  const key = form.city + "\n" + form.street;
-  if (key === housesKey || !(streets[form.city] ?? []).includes(form.street)) return;
-  loading = true; updateForm();
-  try {
-    houses = await invoke("lookup_houses", { city: form.city, street: form.street });
-    housesKey = key;
-    autoGroup();
-  } catch { lookupFailed = true; }
-  loading = false; updateForm();
+async function loadRegions() {
+  if (tauri) regions = await invoke("regions");
 }
 
 // MARK: - Rendering and events
@@ -263,7 +382,7 @@ function render() {
   const setup = !view.settings || editing;
   document.documentElement.lang = view.language ?? "uk";
   app.innerHTML = setup ? setupPane() : schedulePane(view);
-  if (setup) { updateForm(); loadStreets(); }
+  if (setup) sync();
   fit();
 }
 
@@ -278,28 +397,28 @@ app.addEventListener("click", async (e) => {
   if (!t) return;
   if (t.dataset.day) { showTomorrow = t.dataset.day === "1"; render(); return; }
   if (t.dataset.pick) {
-    setInput(t.dataset.pick, t.dataset.value);
-    if (t.dataset.pick === "house") autoGroup();
-    updateForm();
-    if (t.dataset.pick !== "house") loadHouses();
+    const i = Number(t.dataset.pick);
+    pick(i, form.options[i][Number(t.dataset.idx)]);
+    app.querySelector(`[data-step="${i + 1}"], [data-field="group"]`)?.focus();
     return;
   }
-  if (t.dataset.group) { setInput("group", t.dataset.group); updateForm(); return; }
+  if (t.dataset.group) { setGroup(t.dataset.group); updateForm(); return; }
   switch (t.dataset.action) {
     case "edit":
-      Object.assign(form, view.settings);
-      editing = true; render(); loadHouses(); break;
+      loadSettings(view.settings);
+      editing = true; render(); break;
     case "cancel": editing = false; render(); break;
     case "save":
       if (!isComplete()) return;
       try {
-        await invoke("change_address", { settings: { city: form.city.trim(), street: form.street.trim(), house: form.house.trim(), group: form.group.trim() } });
+        await invoke("change_address", { settings: formSettings() });
         editing = false;
         view = await invoke("get_view"); render();
       } catch (err) { alert(err); }
       break;
     case "lang":
       await invoke("set_language", { lang: view.language === "en" ? "uk" : "en" });
+      await loadRegions(); // names and step titles come translated
       view = await invoke("get_view"); render(); // the "view" event skips re-rendering the open form
       break;
     case "refresh": invoke("refresh"); break;
@@ -308,15 +427,19 @@ app.addEventListener("click", async (e) => {
 });
 
 app.addEventListener("input", (e) => {
-  const name = e.target.dataset.field;
-  if (!name) return;
-  form[name] = e.target.value;
-  if (name === "house") autoGroup();
+  if (e.target.dataset.step !== undefined) edit(Number(e.target.dataset.step), e.target.value);
+  else if (e.target.dataset.field === "group") form.group = e.target.value;
+  else return;
   updateForm();
-  if (name === "city" || name === "street") loadHouses();
 });
 
 app.addEventListener("change", (e) => {
+  if (e.target.dataset.region !== undefined) {
+    setRegion(e.target.value);
+    render();
+    app.querySelector('[data-step="0"], [data-field="group"]')?.focus();
+    return;
+  }
   const toggle = e.target.dataset.toggle;
   if (toggle === "notifications") invoke("set_notifications", { on: e.target.checked });
   if (toggle === "autostart") invoke("set_autostart", { on: e.target.checked });
@@ -334,7 +457,7 @@ if (tauri) {
     const inForm = editing || !view.settings;
     if (!inForm || hadSettings !== !!view.settings) render();
   });
-  invoke("get_view").then((v) => { view = v; render(); });
+  loadRegions().then(() => invoke("get_view")).then((v) => { view = v; render(); });
 } else if (window.SVITLO_PREVIEW) {
   view = window.SVITLO_PREVIEW;
   render();

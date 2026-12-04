@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import ServiceManagement
 
-/// App state: the user's address, last known schedule (cached on disk), periodic refresh from DTEK.
+/// App state: the user's region and address, last known schedule (cached on disk), periodic refresh from the source.
 @MainActor
 @Observable
 final class ScheduleStore {
@@ -18,9 +18,9 @@ final class ScheduleStore {
     /// Hint when macOS needs the user to allow something in System Settings.
     private(set) var settingsNote: String?
 
-    @ObservationIgnored private let scraper = DTEKScraperService()
-    /// Separate web view for the address form, so it never races a schedule refresh.
-    @ObservationIgnored private lazy var lookup = DTEKScraperService()
+    @ObservationIgnored private let net = LiveNet()
+    /// Separate network (and web views) for the address form, so it never races a schedule refresh.
+    @ObservationIgnored private(set) lazy var lookupNet = LiveNet()
     @ObservationIgnored private let cacheURL: URL
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var timer: Timer?
@@ -71,12 +71,11 @@ final class ScheduleStore {
     }
 
     func refresh() async {
-        guard let settings, !isRefreshing else { return }
+        guard let settings, !isRefreshing, let provider = Regions.provider(settings.region) else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         do {
-            let raw = try await scraper.fetchRaw(settings)
-            let fresh = try Schedule.parse(Data(raw.utf8))
+            let fresh = try await provider.fetch(net, settings, now: .now)
             // The address may have changed while we were fetching.
             guard settings == self.settings else { return }
             let old = schedule
@@ -100,14 +99,6 @@ final class ScheduleStore {
         try? FileManager.default.removeItem(at: cacheURL)
         if notificationsEnabled { NotificationManager.cancelAll() }
         if started { Task { await refresh() } }
-    }
-
-    func lookupStreets() async throws -> [String: [String]] {
-        try await lookup.fetchStreets()
-    }
-
-    func lookupHouses(city: String, street: String) async throws -> [String: [String]] {
-        try await lookup.fetchHouses(city: city, street: street)
     }
 
     func setNotifications(_ on: Bool) async {

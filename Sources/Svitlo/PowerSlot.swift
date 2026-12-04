@@ -2,41 +2,94 @@ import Foundation
 
 enum SlotStatus: String, Codable {
     case on, off, possible
+
+    /// Which status wins where two overlap: no power beats maybe, maybe beats power.
+    var severity: Int {
+        switch self {
+        case .on: 0
+        case .possible: 1
+        case .off: 2
+        }
+    }
 }
 
-/// One 30-minute slot of the schedule.
-struct PowerSlot: Codable, Equatable {
+/// What the source says about a whole day.
+enum DayStatus: String, Codable {
+    case scheduled  // hourly schedule applies (intervals below)
+    case noOutages  // power all day
+    case emergency  // emergency shutdowns: schedules do not apply
+    case unknown    // nothing published, or not recognised
+}
+
+/// A stretch of one status with exact bounds (sources may say 07:45–11:15).
+struct Interval: Codable, Equatable {
     let start: Date
+    let end: Date
     let status: SlotStatus
-    var end: Date { start.addingTimeInterval(30 * 60) }
+}
+
+/// One 30-minute cell of the day grid. Drawing only: countdowns and reminders use `Interval`s.
+struct PowerSlot: Equatable {
+    let start: Date
+    let end: Date
+    let status: SlotStatus
 }
 
 struct DaySchedule: Codable, Equatable {
-    let date: Date          // 00:00 in Kyiv
-    let slots: [PowerSlot]  // 48 slots
-    let isForecast: Bool    // weekly preset, DTEK has not published the actual schedule yet
+    let date: Date              // 00:00 in Kyiv
+    let status: DayStatus
+    let intervals: [Interval]   // cover the whole day for .scheduled / .noOutages, empty otherwise
+    let isForecast: Bool        // a weekly plan, not the published schedule yet
+
+    init(date: Date, status: DayStatus, intervals: [Interval] = [], isForecast: Bool = false) {
+        self.date = date
+        self.status = status
+        self.intervals = intervals
+        self.isForecast = isForecast
+    }
+
+    /// A day from the stretches without power (`.off` / `.possible`); the rest of the day has power.
+    /// Overlaps keep the more severe status.
+    static func withOutages(_ date: Date, _ outages: [Interval], isForecast: Bool = false) -> DaySchedule {
+        let end = Schedule.kyiv.date(byAdding: .day, value: 1, to: date)!
+        let clipped = outages.compactMap { o -> Interval? in
+            let s = max(o.start, date), e = min(o.end, end)
+            return s < e ? Interval(start: s, end: e, status: o.status) : nil
+        }
+        let cuts = Set([date, end] + clipped.flatMap { [$0.start, $0.end] }).sorted()
+        let pieces = zip(cuts, cuts.dropFirst()).map { a, b in
+            let status = clipped.filter { $0.start <= a && b <= $0.end }.map(\.status).max { $0.severity < $1.severity }
+            return Interval(start: a, end: b, status: status ?? .on)
+        }
+        return DaySchedule(date: date, status: clipped.isEmpty ? .noOutages : .scheduled,
+                           intervals: Schedule.merge(pieces), isForecast: isForecast)
+    }
+
+    /// 48 half-hour cells, each with the most severe status that touches it.
+    var slots: [PowerSlot] {
+        (0..<48).map { i in
+            // bySettingHour keeps wall-clock hours right on DST-switch days.
+            let start = Schedule.kyiv.date(bySettingHour: i / 2, minute: i % 2 * 30, second: 0, of: date)!
+            let end = start.addingTimeInterval(30 * 60)
+            let status = intervals.filter { $0.start < end && $0.end > start }.map(\.status).max { $0.severity < $1.severity }
+            return PowerSlot(start: start, end: end, status: status ?? .on)
+        }
+    }
 }
 
-/// Live outage for the house from the site's address lookup (often an emergency one).
+/// Live outage for the house from the source's address lookup (often an emergency one).
 struct Outage: Codable, Equatable {
     let start: Date
     let end: Date
     let kind: String
 }
 
-/// A continuous stretch of one status, used for "now" and countdowns.
-struct Interval: Equatable {
-    let start: Date
-    let end: Date
-    let status: SlotStatus
-}
-
 struct Schedule: Codable, Equatable {
     let days: [DaySchedule]
-    let siteUpdate: String   // DTEK's own "updated at", e.g. "03.12.2026 16:32"
+    let updatedAt: Date?        // when the source last changed the schedule
     let fetchedAt: Date
-    let outage: Outage?
-    let houseGroups: [String]? // groups the site reports for the house; should contain Settings.siteGroup
+    var outage: Outage? = nil
+    var houseGroups: [String]? = nil // groups the source lists for the address; should contain Settings.group
 
     static let kyiv: Calendar = {
         var cal = Calendar(identifier: .gregorian)
@@ -45,86 +98,40 @@ struct Schedule: Codable, Equatable {
         return cal
     }()
 
-    enum ParseError: Error { case noDays }
+    /// Kyiv midnight of the day containing `date`.
+    static func startOfDay(_ date: Date) -> Date { kyiv.startOfDay(for: date) }
 
-    /// Statuses for the two halves of an hour, per DTEK's `preset.time_type` codes.
-    static func halves(_ code: String) -> (SlotStatus, SlotStatus) {
-        switch code {
-        case "yes": (.on, .on)
-        case "no": (.off, .off)
-        case "maybe": (.possible, .possible)
-        case "first": (.off, .on)
-        case "second": (.on, .off)
-        case "mfirst": (.possible, .on)
-        case "msecond": (.on, .possible)
-        default: (.possible, .possible) // unknown code: warn rather than claim there is power
-        }
+    /// Kyiv wall-clock `minutes` after the start of `day` (1440 is the next midnight).
+    static func at(_ day: Date, minutes: Int) -> Date {
+        let base = kyiv.date(bySettingHour: min(minutes, 1439) / 60, minute: min(minutes, 1439) % 60, second: 0, of: day)!
+        return minutes >= 1440 ? kyiv.date(byAdding: .day, value: 1, to: day)! : base
     }
 
-    /// Parses the JSON produced by `DTEKScraperService.extractJS`.
-    static func parse(_ data: Data, fetchedAt: Date = .now) throws -> Schedule {
-        struct Raw: Decodable {
-            struct House: Decodable {
-                let start_date: String?
-                let end_date: String?
-                let sub_type: String?
-                let sub_type_reason: [String]?
-            }
-            let today: Int
-            let update: String
-            let fact: [String: [String: String]?]
-            let preset: [String: [String: String]]?
-            let house: House?
-        }
-        let raw = try JSONDecoder().decode(Raw.self, from: data)
-        let cal = kyiv
-        let today = Date(timeIntervalSince1970: TimeInterval(raw.today))
-        let tomorrow = cal.date(byAdding: .day, value: 1, to: today)!
-
-        func day(_ date: Date, hours: [String: String], forecast: Bool) -> DaySchedule {
-            let slots = (0..<24).flatMap { h -> [PowerSlot] in
-                let (first, second) = halves(hours[String(h + 1)] ?? "")
-                // bySettingHour keeps wall-clock hours right on DST-switch days.
-                let start = cal.date(bySettingHour: h, minute: 0, second: 0, of: date)!
-                let half = cal.date(bySettingHour: h, minute: 30, second: 0, of: date)!
-                return [PowerSlot(start: start, status: first), PowerSlot(start: half, status: second)]
-            }
-            return DaySchedule(date: date, slots: slots, isForecast: forecast)
-        }
-
-        func dayFromFactOrPreset(_ date: Date) -> DaySchedule? {
-            let key = String(Int(date.timeIntervalSince1970))
-            if let hours = raw.fact[key] ?? nil { return day(date, hours: hours, forecast: false) }
-            // Preset keys: 1 = Monday … 7 = Sunday; Calendar weekday: 1 = Sunday.
-            let weekday = (cal.component(.weekday, from: date) + 5) % 7 + 1
-            guard let hours = raw.preset?[String(weekday)] else { return nil }
-            return day(date, hours: hours, forecast: true)
-        }
-
-        let days = [today, tomorrow].compactMap(dayFromFactOrPreset)
-        guard !days.isEmpty else { throw ParseError.noDays }
-
-        var outage: Outage?
-        if let h = raw.house, let s = h.start_date.flatMap(parseSiteDate), let e = h.end_date.flatMap(parseSiteDate), s < e {
-            outage = Outage(start: s, end: e, kind: h.sub_type ?? "")
-        }
-        return Schedule(days: days, siteUpdate: raw.update, fetchedAt: fetchedAt,
-                        outage: outage, houseGroups: raw.house?.sub_type_reason)
-    }
-
-    /// "17:43 03.12.2026" in Kyiv time.
-    static func parseSiteDate(_ text: String) -> Date? {
+    /// Parses a Kyiv-time date such as "17:43 03.12.2026" with the given format.
+    static func kyivDate(_ text: String, format: String) -> Date? {
         let f = DateFormatter()
         f.calendar = kyiv
         f.timeZone = kyiv.timeZone
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "HH:mm dd.MM.yyyy"
-        return f.date(from: text)
+        f.dateFormat = format
+        return f.date(from: text.trimmingCharacters(in: .whitespaces))
     }
 
-    /// Slots merged into continuous intervals, with the live outage laid over them.
+    /// ISO 8601 with or without fractional seconds ("2026-12-03T21:00:01+00:00", "…00.000000Z").
+    static func isoDate(_ text: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        if let d = f.date(from: text) { return d }
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: text) { return d }
+        // Microseconds ("…00.000000Z") are more digits than the formatter takes.
+        let trimmed = text.replacing(/\.\d+/, with: "")
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: trimmed)
+    }
+
+    /// Intervals of all days merged, with the live outage laid over them. Days without a schedule leave gaps.
     var timeline: [Interval] {
-        var base = Self.merge(days.flatMap(\.slots).map { Interval(start: $0.start, end: $0.end, status: $0.status) })
+        var base = Self.merge(days.flatMap(\.intervals))
         if let o = outage {
             base = base.flatMap { i -> [Interval] in
                 if i.end <= o.start || i.start >= o.end { return [i] }
@@ -139,7 +146,7 @@ struct Schedule: Codable, Equatable {
         return base
     }
 
-    private static func merge(_ intervals: [Interval]) -> [Interval] {
+    static func merge(_ intervals: [Interval]) -> [Interval] {
         intervals.reduce(into: []) { acc, i in
             if let last = acc.last, last.status == i.status, last.end == i.start {
                 acc[acc.count - 1] = Interval(start: last.start, end: i.end, status: i.status)
@@ -160,6 +167,7 @@ struct Schedule: Codable, Equatable {
     func now(_ date: Date = .now) -> (current: Interval, next: Interval?)? {
         let t = timeline
         guard let idx = t.firstIndex(where: { $0.start <= date && date < $0.end }) else { return nil }
-        return (t[idx], t.indices.contains(idx + 1) ? t[idx + 1] : nil)
+        let next = t.indices.contains(idx + 1) && t[idx + 1].start == t[idx].end ? t[idx + 1] : nil
+        return (t[idx], next)
     }
 }

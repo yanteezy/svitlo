@@ -8,7 +8,7 @@ enum Snapshot {
         let fixtureURL = URL(fileURLWithPath: fixture ?? "Tests/Fixtures/dtek-2026-12-03.json")
         guard let data = try? Data(contentsOf: fixtureURL),
               let clock = Optional(Date(timeIntervalSince1970: 1796248800 + 15 * 3600 + 20 * 60)), // 15:20 Kyiv
-              let schedule = try? Schedule.parse(data, fetchedAt: clock.addingTimeInterval(-120)) else {
+              let schedule = try? DTEKProvider.parse(data, group: "5.1", fetchedAt: clock.addingTimeInterval(-120)) else {
             FileHandle.standardError.write(Data("snapshot: cannot read \(fixtureURL.path)\n".utf8))
             return 1
         }
@@ -24,6 +24,11 @@ enum Snapshot {
             try save(framed(PopoverView(store: store, showTomorrow: true), .light), dir, "tomorrow.png")
             try save(menuBar(store), dir, "menubar.png")
             try save(notification(settings), dir, "notification.png")
+            // Address form for a source without address search: no lookups, so still no network.
+            let form = AddressForm()
+            form.load(Settings(region: "ivano-frankivsk", city: "", street: "", house: "", group: "4.2"))
+            try save(framed(AddressSetupView(store: store, form: form, onSave: { _ in }, onCancel: {}).padding(16).frame(width: 360), .light),
+                     dir, "setup.png")
             Lang.current = .en
             let english = ScheduleStore.preview(settings: settings, schedule: schedule, clock: clock)
             try save(framed(PopoverView(store: english), .light), dir, "popover-en.png")
